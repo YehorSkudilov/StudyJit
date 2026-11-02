@@ -1,6 +1,6 @@
-// What every study mode works from: a quiz's questions (multiple choice, each with an explanation), its key terms and
-// its study guide, as GET /api/items/quizzes/get/{id} returns them. Quizzes generated before terms existed have none, so
-// the term-based modes fall back to question → answer pairs.
+// What every study mode works from, as GET /api/items/quizzes/get/{id} returns it. The AI writes content for each way
+// of studying: multiple-choice questions (Practice, Test, Learn), true-or-false statements (True or False, Test), short
+// answers to type (Write, Test, Learn), exam-style written answers the AI marks (Exam answers), key terms (Flashcards, Match, Learn, Write), a study guide and a cheat sheet.
 
 import { apiFetch } from "@/lib/api";
 import { useEffect, useState } from "react";
@@ -18,21 +18,70 @@ export interface Term {
   definition: string;
 }
 
+export interface Statement {
+  id: number;
+  statement: string;
+  isTrue: boolean;
+  explanation: string;
+}
+
+export interface ShortAnswer {
+  id: number;
+  question: string;
+  answer: string;
+  alternatives: string[];
+  explanation: string;
+}
+
+/** An open question answered in sentences or code, marked by the AI against its key points. */
+export interface WrittenAnswer {
+  id: number;
+  question: string;
+  kind: "explain" | "code";
+  modelAnswer: string;
+  keyPoints: string[];
+}
+
+/** How the AI marked a written answer. */
+export interface WrittenGrade {
+  score: number;
+  verdict: "correct" | "partial" | "incorrect";
+  feedback: string;
+  covered: string[];
+  missed: string[];
+}
+
+export async function gradeWritten(id: number, answer: string): Promise<WrittenGrade> {
+  const res = await apiFetch("/api/ai/gradeWritten", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ written_answer_id: id, answer }),
+  });
+  const data = await res.json().catch(() => null);
+  if (res.status === 429) throw new Error("You've marked a lot of answers this hour. Try again a little later.");
+  if (!res.ok) throw new Error(data?.error || "Couldn't mark this answer. Please try again.");
+  return data;
+}
+
 export interface StudyQuiz {
   id: number;
   name: string;
   description: string;
   summary: string;
+  cheatSheet: string;
   questions: Question[];
   terms: Term[];
+  statements: Statement[];
+  shortAnswers: ShortAnswer[];
+  writtenAnswers: WrittenAnswer[];
   lastScore: number | null;
   status: string;
 }
 
-export type StudyMode = "learn" | "flashcards" | "practice" | "test" | "match" | "truefalse" | "write" | "guide";
+export type StudyMode = "learn" | "flashcards" | "practice" | "test" | "match" | "truefalse" | "write" | "answers" | "guide" | "cheatsheet";
 
 export async function loadQuiz(id: number): Promise<StudyQuiz> {
-  const res = await apiFetch(`/api/items/quizzes/get/${id}`);
+  const [res] = await Promise.all([apiFetch(`/api/items/quizzes/get/${id}`), loadProgress(id)]);
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || "Couldn't load this study set.");
   return {
@@ -40,31 +89,38 @@ export async function loadQuiz(id: number): Promise<StudyQuiz> {
     name: data.name,
     description: data.description ?? "",
     summary: data.summary ?? "",
+    cheatSheet: data.cheat_sheet ?? "",
     questions: data.questions ?? [],
     terms: data.terms ?? [],
+    statements: (data.statements ?? []).map((s: { id: number; statement: string; is_true: boolean; explanation: string }) => ({
+      id: s.id,
+      statement: s.statement,
+      isTrue: s.is_true,
+      explanation: s.explanation,
+    })),
+    shortAnswers: data.short_answers ?? [],
+    writtenAnswers: (data.written_answers ?? []).map(
+      (w: { id: number; question: string; kind: "explain" | "code"; model_answer: string; key_points: string[] }) => ({
+        id: w.id,
+        question: w.question,
+        kind: w.kind,
+        modelAnswer: w.model_answer,
+        keyPoints: w.key_points,
+      })
+    ),
     lastScore: data.last_score ?? null,
     status: data.generation_status,
   };
 }
 
-/** A whole course's material as one set to study (a negative id, so no score is saved). */
-export async function loadCourseMaterial(courseId: number): Promise<StudyQuiz> {
-  const res = await apiFetch(`/api/courses/${courseId}/study`);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error || "Couldn't load this course.");
-  return { id: -courseId, name: data.name, description: "", summary: "", questions: data.questions, terms: data.terms, lastScore: null, status: "success" };
-}
-
-/** Loads a study set, or with a "c{courseId}" key a whole course. */
 export function useStudyQuiz(key: string) {
   const [quiz, setQuiz] = useState<StudyQuiz | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    const course = /^c(\d+)$/.exec(key);
     const id = Number(key);
-    if (!course && Number.isNaN(id)) return;
+    if (Number.isNaN(id)) return;
     let live = true;
-    (course ? loadCourseMaterial(Number(course[1])) : loadQuiz(id)).then(
+    loadQuiz(id).then(
       (q) => live && setQuiz(q),
       (e) => live && setError((e as Error).message)
     );
@@ -77,7 +133,6 @@ export function useStudyQuiz(key: string) {
 
 /** Records a percentage as the quiz's last score (what the learning space shows). */
 export async function saveScore(quizId: number, percent: number) {
-  if (quizId <= 0) return;
   try {
     await apiFetch("/api/items/quizzes/update", {
       method: "PATCH",
@@ -102,26 +157,32 @@ export function sample<T>(items: readonly T[], count: number): T[] {
   return shuffle(items).slice(0, count);
 }
 
-/** Term/definition pairs: the quiz's key terms, or its questions and answers when it has none. */
-export function studyPairs(quiz: StudyQuiz): Term[] {
-  if (quiz.terms.length >= 4) return quiz.terms;
-  return quiz.questions.map((q) => ({ term: q.correct, definition: q.question }));
-}
-
-/** Whether the pairs are real key terms (vs. questions standing in for them), for wording. */
-export const hasTerms = (quiz: StudyQuiz) => quiz.terms.length >= 4;
-
 // ---------- Question types for tests and Learn ----------
 
+/** One thing to answer. hid keys its history (see recordAnswer); key terms have none. */
 export type Item =
-  | { kind: "mcq"; key: string; prompt: string; options: string[]; answer: string; explanation?: string }
-  | { kind: "tf"; key: string; prompt: string; statement: string; answer: boolean; truth: string; explanation?: string }
-  | { kind: "written"; key: string; prompt: string; answer: string; explanation?: string; label?: string };
+  | { kind: "mcq"; key: string; hid?: string; prompt: string; options: string[]; answer: string; explanation?: string }
+  | { kind: "tf"; key: string; hid?: string; prompt: string; statement: string; answer: boolean; explanation?: string }
+  | {
+      kind: "written";
+      key: string;
+      hid?: string;
+      prompt: string;
+      answer: string;
+      alternatives?: string[];
+      explanation?: string;
+      label?: string;
+    };
+
+export const questionKey = (q: Question) => `q${q.id}`;
+export const statementKey = (s: Statement) => `s${s.id}`;
+export const shortAnswerKey = (s: ShortAnswer) => `a${s.id}`;
 
 export function mcqItem(q: Question): Item {
   return {
     kind: "mcq",
-    key: `q${q.id}`,
+    key: questionKey(q),
+    hid: questionKey(q),
     prompt: q.question,
     options: shuffle(q.options),
     answer: q.correct,
@@ -129,39 +190,38 @@ export function mcqItem(q: Question): Item {
   };
 }
 
-/** "Q? — A" is true half the time; otherwise a wrong option takes the answer's place. */
-export function trueFalseItem(q: Question): Item {
-  const isTrue = Math.random() < 0.5;
-  const wrong = q.options.filter((o) => !same(o, q.correct));
-  const shown = isTrue || wrong.length === 0 ? q.correct : wrong[Math.floor(Math.random() * wrong.length)];
+/** A statement written to be judged true or false. */
+export function statementItem(s: Statement): Item {
+  return { kind: "tf", key: statementKey(s), hid: statementKey(s), prompt: "True or false?", statement: s.statement, answer: s.isTrue, explanation: s.explanation };
+}
+
+/** A question answered by typing a few words; its alternatives count too. */
+export function shortAnswerItem(s: ShortAnswer): Item {
   return {
-    kind: "tf",
-    key: `tf${q.id}`,
-    prompt: q.question,
-    statement: shown,
-    answer: isTrue || wrong.length === 0,
-    truth: q.correct,
-    explanation: q.explanation,
+    kind: "written",
+    key: shortAnswerKey(s),
+    hid: shortAnswerKey(s),
+    prompt: s.question,
+    answer: s.answer,
+    alternatives: s.alternatives,
+    explanation: s.explanation,
   };
 }
 
+/** A key term to type from its definition. */
 export function writtenFromTerm(t: Term, i: number): Item {
   return { kind: "written", key: `w${i}`, prompt: t.definition, answer: t.term, label: "Write the term" };
 }
-
-export function writtenFromQuestion(q: Question): Item {
-  return { kind: "written", key: `wq${q.id}`, prompt: q.question, answer: q.correct, explanation: q.explanation };
-}
-
-/** Questions short enough to answer by typing. */
-export const typeable = (q: Question) => q.correct.length <= 40 && q.correct.split(/\s+/).length <= 5;
 
 export function isRight(item: Item, given: string | boolean | undefined): boolean {
   if (given === undefined || given === "") return false;
   if (item.kind === "tf") return given === item.answer;
   if (item.kind === "mcq") return same(String(given), item.answer);
-  return closeEnough(String(given), item.answer);
+  return [item.answer, ...(item.alternatives ?? [])].some((a) => closeEnough(String(given), a));
 }
+
+/** The right answer as text, e.g. for feedback and reviews. */
+export const answerText = (item: Item) => (item.kind === "tf" ? (item.answer ? "True" : "False") : item.answer);
 
 // ---------- Comparing typed answers ----------
 
@@ -202,7 +262,53 @@ export function closeEnough(given: string, expected: string) {
   return distance(g, e) <= allowed;
 }
 
-// ---------- Personal bests (per browser) ----------
+// ---------- Practice history and bests, kept with the account ----------
+// Every answer and best also goes to the API (api/study/progress), where the app's go too (it sends what it saved
+// offline once it's back online). Opening a set brings the account's history for it and every best into this browser.
+
+type ServerProgress = {
+  history: { quiz_id: number; key: string; seen: string; right: number; wrong: number }[];
+  bests: { key: string; value: number; lower_is_better: boolean }[];
+};
+
+/** Merges the account's history for one set and its bests into this browser; studying goes on without it. */
+async function loadProgress(quizId: number) {
+  try {
+    const res = await apiFetch(`/api/study/progress?quiz=${quizId}`);
+    if (!res.ok) return;
+    const progress = (await res.json()) as ServerProgress;
+    const history = readHistory(quizId);
+    for (const h of progress.history) {
+      const local = history[h.key];
+      // The server has every answer sent from here too: its counts win unless this browser's are ahead (not sent yet).
+      if (!local || h.right + h.wrong >= local.right + local.wrong)
+        history[h.key] = { seen: Date.parse(h.seen), right: h.right, wrong: h.wrong };
+    }
+    localStorage.setItem(historyKey(quizId), JSON.stringify(history));
+    for (const b of progress.bests) {
+      const best = readBest(b.key);
+      if (best == null || (b.lower_is_better ? b.value < best : b.value > best)) localStorage.setItem(`studyjit.best.${b.key}`, String(b.value));
+    }
+  } catch {
+    // Offline or no storage: this browser's own history still works.
+  }
+}
+
+/** Sends an answer or a best to the account, in the background. */
+function sendProgress(body: { answers?: unknown[]; bests?: unknown[] }) {
+  apiFetch("/api/study/progress", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(
+    () => {
+      // Lost: this browser keeps it, and the history still helps here.
+    }
+  );
+}
+
+const newId = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
+
+// ---------- Personal bests ----------
 
 export function readBest(key: string): number | null {
   try {
@@ -221,8 +327,9 @@ export function recordBest(key: string, value: number, lowerIsBetter: boolean): 
     try {
       localStorage.setItem(`studyjit.best.${key}`, String(value));
     } catch {
-      // No storage: no personal bests.
+      // No storage: no personal bests here (the account still keeps it).
     }
+    sendProgress({ bests: [{ key, value, lower_is_better: lowerIsBetter }] });
   }
   return better;
 }
@@ -233,3 +340,54 @@ export function formatTime(ms: number) {
   const s = (total % 60).toFixed(1).padStart(4, "0");
   return `${m}:${s}`;
 }
+
+// ---------- Sessions: a different mix from the question bank each time ----------
+
+type History = Record<string, { seen: number; right: number; wrong: number }>;
+
+const historyKey = (quizId: number) => `studyjit.history.${quizId}`;
+
+function readHistory(quizId: number): History {
+  try {
+    return JSON.parse(localStorage.getItem(historyKey(quizId)) ?? "{}") as History;
+  } catch {
+    return {};
+  }
+}
+
+/** Remembers how a question went (here and in the account), so later sessions favour what's new or was missed. */
+export function recordAnswer(quizId: number, key: string, correct: boolean) {
+  sendProgress({ answers: [{ id: newId(), quiz_id: quizId, key, correct, answered_at: new Date().toISOString() }] });
+  try {
+    const history = readHistory(quizId);
+    const entry = history[key] ?? { seen: 0, right: 0, wrong: 0 };
+    history[key] = { seen: Date.now(), right: entry.right + (correct ? 1 : 0), wrong: entry.wrong + (correct ? 0 : 1) };
+    localStorage.setItem(historyKey(quizId), JSON.stringify(history));
+  } catch {
+    // No storage: sessions are just random.
+  }
+}
+
+/**
+ * Picks a session's items from a bank: never-seen ones first, then ones answered wrong more than right, then the
+ * longest since seen, with a little randomness so no two sessions are alike. Returned in random order.
+ */
+export function pickFrom<T>(quizId: number, items: T[], keyOf: (item: T) => string, size: number): T[] {
+  if (items.length <= size) return shuffle(items);
+  const history = readHistory(quizId);
+  const now = Date.now();
+  const score = (item: T) => {
+    const h = history[keyOf(item)];
+    if (!h) return 1000 + Math.random() * 100;
+    const struggling = Math.max(0, h.wrong - h.right) * 50;
+    const daysSince = (now - h.seen) / 86_400_000;
+    return struggling + Math.min(daysSince, 30) * 5 + Math.random() * 40;
+  };
+  const ranked = items.map((item) => ({ item, s: score(item) })).sort((a, b) => b.s - a.s);
+  return shuffle(ranked.slice(0, size).map((r) => r.item));
+}
+
+export const pickQuestions = (quizId: number, questions: Question[], size: number) => pickFrom(quizId, questions, questionKey, size);
+
+/** How many questions one practice session takes from the bank. */
+export const SESSION_SIZE = 15;

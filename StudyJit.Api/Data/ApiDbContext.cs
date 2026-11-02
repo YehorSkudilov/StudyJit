@@ -8,13 +8,17 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<Folder> Folders => Set<Folder>();
     public DbSet<Course> Courses => Set<Course>();
-    public DbSet<CheatSheet> CheatSheets => Set<CheatSheet>();
     public DbSet<StoredFile> Files => Set<StoredFile>();
     public DbSet<Quiz> Quizzes => Set<Quiz>();
     public DbSet<QuizQuestion> QuizQuestions => Set<QuizQuestion>();
     public DbSet<QuizTerm> QuizTerms => Set<QuizTerm>();
+    public DbSet<QuizStatement> QuizStatements => Set<QuizStatement>();
+    public DbSet<QuizShortAnswer> QuizShortAnswers => Set<QuizShortAnswer>();
+    public DbSet<QuizWrittenAnswer> QuizWrittenAnswers => Set<QuizWrittenAnswer>();
     public DbSet<QuizFile> QuizFiles => Set<QuizFile>();
     public DbSet<ServerSetting> Settings => Set<ServerSetting>();
+    public DbSet<StudyAnswer> StudyAnswers => Set<StudyAnswer>();
+    public DbSet<StudyBest> StudyBests => Set<StudyBest>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -44,6 +48,8 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
             e.HasIndex(f => new { f.UserId, f.Context, f.ParentId });
             e.HasOne<AppUser>().WithMany().HasForeignKey(f => f.UserId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<Folder>().WithMany().HasForeignKey(f => f.ParentId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(f => f.CourseId);
+            e.HasOne<Course>().WithMany().HasForeignKey(f => f.CourseId).OnDelete(DeleteBehavior.Cascade);
         });
 
         // Deleting a course deletes its study sets and files (see CoursesController); the keys only clear as a fallback.
@@ -55,13 +61,6 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
             e.Property(c => c.Color).HasMaxLength(20);
             e.HasIndex(c => c.UserId);
             e.HasOne<AppUser>().WithMany().HasForeignKey(c => c.UserId).OnDelete(DeleteBehavior.Cascade);
-        });
-
-        b.Entity<CheatSheet>(e =>
-        {
-            e.Property(s => s.Title).HasMaxLength(255);
-            e.HasIndex(s => s.CourseId);
-            e.HasOne<Course>().WithMany().HasForeignKey(s => s.CourseId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<StoredFile>(e =>
@@ -80,6 +79,8 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
         {
             e.Property(q => q.Name).HasMaxLength(255);
             e.Property(q => q.GenerationStatus).HasMaxLength(20);
+            e.Property(q => q.Kind).HasMaxLength(10).HasDefaultValue(QuizKind.Set);
+            e.Property(q => q.SourceQuizIds).HasDefaultValueSql("'{}'");
             e.Property(q => q.LastScore).HasPrecision(5, 2);
             e.HasIndex(q => new { q.UserId, q.FolderId });
             e.HasIndex(q => q.GenerationStatus);
@@ -89,6 +90,9 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
             e.HasOne<Folder>().WithMany().HasForeignKey(q => q.FolderId).OnDelete(DeleteBehavior.SetNull);
             e.HasMany(q => q.Questions).WithOne().HasForeignKey(q => q.QuizId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(q => q.Terms).WithOne().HasForeignKey(t => t.QuizId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(q => q.Statements).WithOne().HasForeignKey(s => s.QuizId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(q => q.ShortAnswers).WithOne().HasForeignKey(s => s.QuizId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(q => q.WrittenAnswers).WithOne().HasForeignKey(w => w.QuizId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<QuizFile>(e =>
@@ -96,6 +100,22 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
             e.HasIndex(l => new { l.QuizId, l.FileId }).IsUnique();
             e.HasOne<Quiz>().WithMany().HasForeignKey(l => l.QuizId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<StoredFile>().WithMany().HasForeignKey(l => l.FileId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // Practice history and bests go with the account, and a study set's answers with the set.
+        b.Entity<StudyAnswer>(e =>
+        {
+            e.Property(a => a.Key).HasMaxLength(20);
+            e.HasIndex(a => new { a.UserId, a.QuizId });
+            e.HasOne<AppUser>().WithMany().HasForeignKey(a => a.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Quiz>().WithMany().HasForeignKey(a => a.QuizId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<StudyBest>(e =>
+        {
+            e.HasKey(x => new { x.UserId, x.Key });
+            e.Property(x => x.Key).HasMaxLength(40);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<ServerSetting>(e =>

@@ -12,10 +12,7 @@ import {
   FileText,
   GraduationCap,
   Home,
-  LayoutDashboard,
-  Layers,
   Menu,
-  ScrollText,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -29,11 +26,8 @@ const appTabs = [
 ];
 
 const sectionIcons: Record<CourseSection, LucideIcon> = {
-  '': LayoutDashboard,
-  sets: BookOpen,
-  flashcards: Layers,
-  cheatsheets: ScrollText,
-  exam: ClipboardCheck,
+  '': BookOpen,
+  exams: ClipboardCheck,
   files: FileText,
 };
 
@@ -41,9 +35,9 @@ const sectionIcons: Record<CourseSection, LucideIcon> = {
 function courseContext(pathname: string): { id: number; section: CourseSection } | null {
   const match = /^\/courses\/(\d+)(?:\/([a-z]+))?/.exec(pathname);
   if (match) return { id: Number(match[1]), section: (match[2] ?? '') as CourseSection };
-  if (pathname.startsWith('/quizDetails')) {
-    const saved = typeof window !== 'undefined' ? Number(sessionStorage.getItem('currentCourseId')) : 0;
-    if (saved) return { id: saved, section: 'sets' };
+  if (pathname.startsWith('/quizDetails') && typeof window !== 'undefined') {
+    const saved = Number(sessionStorage.getItem('currentCourseId'));
+    if (saved) return { id: saved, section: (sessionStorage.getItem('currentCourseSection') ?? '') as CourseSection };
   }
   return null;
 }
@@ -55,10 +49,16 @@ export default function Navbar() {
   const [courses, setCourses] = useState<Course[]>([]);
 
   useEffect(() => {
-    const ctx = courseContext(pathname);
-    setContext(ctx);
-    if (ctx && pathname.startsWith('/courses/')) sessionStorage.setItem('currentCourseId', String(ctx.id));
+    const update = () => {
+      const ctx = courseContext(pathname);
+      setContext(ctx);
+      if (ctx && pathname.startsWith('/courses/')) sessionStorage.setItem('currentCourseId', String(ctx.id));
+    };
+    update();
     setMenuOpen(false);
+    // A study set page says which course it's in once it has loaded.
+    window.addEventListener('studyjit-course', update);
+    return () => window.removeEventListener('studyjit-course', update);
   }, [pathname]);
 
   useEffect(() => {
@@ -72,15 +72,18 @@ export default function Navbar() {
 
   return (
     <nav className="print:hidden sticky top-0 z-[5000] w-full border-b border-stroke/70 bg-surface/75 backdrop-blur-xl">
-      <div className="mx-auto max-w-7xl h-16 px-4 sm:px-6 flex items-center gap-3">
-        <Link href="/home" className="flex items-center transition hover:opacity-80 flex-shrink-0">
-          <Logo size={34} showName={!context} />
-        </Link>
+      {/* Three columns, the outer two of equal width, so the tabs stay centred whatever sits beside them. */}
+      <div className="mx-auto max-w-7xl h-16 px-4 sm:px-6 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link href="/home" className="flex items-center transition hover:opacity-80 flex-shrink-0">
+            <Logo size={34} showName={!context} />
+          </Link>
 
-        {context && <CourseSwitcher course={course} courses={courses} />}
+          {context && <CourseSwitcher course={course} courses={courses} />}
+        </div>
 
         {/* Tabs, with a pill that slides to the active one */}
-        <ul className={`hidden lg:flex items-center gap-1 rounded-full bg-surface-2 p-1 ${context ? 'ml-2' : 'mx-auto'}`}>
+        <ul className="hidden lg:flex items-center gap-1 rounded-full bg-surface-2 p-1">
           {tabs.map((tab) => (
             <li key={tab.href} className="relative">
               {tab.active && (
@@ -103,7 +106,7 @@ export default function Navbar() {
           ))}
         </ul>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="col-start-3 flex items-center justify-end gap-2">
           <button
             className="icon-btn lg:hidden"
             onClick={() => setMenuOpen(!menuOpen)}
