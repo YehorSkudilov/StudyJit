@@ -8,6 +8,7 @@ import {
   BookOpen,
   Check,
   CheckCheck,
+  Download,
   ListChecks,
   RefreshCw,
   ClipboardCheck,
@@ -16,6 +17,7 @@ import {
   FolderPlus,
   Inbox,
   Loader2,
+  Minus,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -23,6 +25,7 @@ import {
   Trash2,
   UploadCloud,
   Wand2,
+  X,
 } from "lucide-react";
 import QuizCard from "@/components/QuizCard";
 import FileUploadPopup from "@/components/FileUploadPopup";
@@ -41,6 +44,7 @@ import {
   deleteCourse,
   deleteFiles,
   deleteFolder,
+  downloadFiles,
   formatBytes,
   getCourse,
   listFolders,
@@ -536,6 +540,8 @@ function FilesSection({
   const [renaming, setRenaming] = useState<CourseFolder | null>(null);
   const [confirm, setConfirm] = useState<{ message: string; run: () => Promise<unknown> } | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [downloading, setDownloading] = useState(false);
 
   const inFolder = (f: CourseFile) => f.folder_id != null && folders.some((d) => d.id === f.folder_id);
   const unsorted = files.filter((f) => !inFolder(f));
@@ -547,6 +553,38 @@ function FilesSection({
   useEffect(() => {
     if (view > 0 && !folders.some((f) => f.id === view)) setView(ALL);
   }, [folders, view]);
+
+  // The selection belongs to the view it was made in, and drops files that are gone.
+  useEffect(() => setSelected(new Set()), [view]);
+  useEffect(() => {
+    setSelected((prev) => {
+      const next = new Set([...prev].filter((id) => files.some((f) => f.id === id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [files]);
+
+  const picked = shown.filter((f) => selected.has(f.id));
+  const allPicked = shown.length > 0 && picked.length === shown.length;
+  const toggle = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const toggleAll = () => setSelected(allPicked ? new Set() : new Set(shown.map((f) => f.id)));
+  const zipName = [course.code || course.name, current?.name ?? (view === UNSORTED ? "Not in a folder" : null)].filter(Boolean).join(" - ");
+
+  const download = async (list: CourseFile[]) => {
+    setDownloading(true);
+    try {
+      await downloadFiles(list, zipName);
+    } catch (e) {
+      setAlert((e as Error).message);
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const act = async (run: () => Promise<unknown>) => {
     try {
@@ -645,6 +683,52 @@ function FilesSection({
               </div>
             ) : (
               <div className="card divide-y divide-stroke">
+                {/* Selection toolbar: select all, then act on the picked files (or download the whole view). */}
+                <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 bg-surface-2/40 rounded-t-2xl">
+                  <Checkbox checked={allPicked} partial={picked.length > 0 && !allPicked} onClick={toggleAll} label={allPicked ? "Deselect all" : "Select all"} />
+                  <button onClick={toggleAll} className="text-sm font-semibold mr-auto">
+                    {picked.length > 0 ? `${picked.length} of ${shown.length} selected` : `Select all (${shown.length})`}
+                  </button>
+                  {picked.length > 0 ? (
+                    <>
+                      <button className="btn-ghost px-3 py-1.5 text-sm" disabled={downloading} onClick={() => download(picked)}>
+                        {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Download
+                      </button>
+                      <MoveMenu
+                        folders={folders}
+                        current={picked.every((f) => f.folder_id === picked[0].folder_id) ? picked[0].folder_id : undefined}
+                        canUnfile={picked.some((f) => f.folder_id != null)}
+                        onMove={(folderId) =>
+                          act(async () => {
+                            await moveFiles(course.id, picked.map((f) => f.id), folderId);
+                            setSelected(new Set());
+                          })
+                        }
+                      />
+                      <button
+                        className="btn-ghost px-3 py-1.5 text-sm hover:text-red-500 hover:bg-red-500/10"
+                        onClick={() =>
+                          setConfirm({
+                            message: picked.length === 1 ? `Delete “${picked[0].name}”?` : `Delete these ${picked.length} files? This can't be undone.`,
+                            run: async () => {
+                              await deleteFiles(picked.map((f) => f.id));
+                              setSelected(new Set());
+                            },
+                          })
+                        }
+                      >
+                        <Trash2 className="w-4 h-4" /> Delete
+                      </button>
+                      <button className="icon-btn" title="Clear selection" onClick={() => setSelected(new Set())}>
+                        <X className="w-4 h-4" />
+                      </button>
+                    </>
+                  ) : (
+                    <button className="btn-ghost px-3 py-1.5 text-sm" disabled={downloading} onClick={() => download(shown)}>
+                      {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Download all
+                    </button>
+                  )}
+                </div>
                 <AnimatePresence initial={false}>
                   {shown.map((f, i) => (
                     <FileRow
@@ -653,6 +737,9 @@ function FilesSection({
                       index={i}
                       folders={folders}
                       showFolder={view === ALL}
+                      selected={selected.has(f.id)}
+                      onToggle={() => toggle(f.id)}
+                      onDownload={() => download([f])}
                       onMove={(folderId) => act(() => moveFiles(course.id, [f.id], folderId))}
                       onDelete={() => setConfirm({ message: `Delete “${f.name}”?`, run: () => deleteFiles([f.id]) })}
                     />
@@ -768,11 +855,87 @@ function FolderButton({
   );
 }
 
+function Checkbox({ checked, partial, onClick, label }: { checked: boolean; partial?: boolean; onClick: () => void; label: string }) {
+  return (
+    <button
+      role="checkbox"
+      aria-checked={partial ? "mixed" : checked}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className={`w-5 h-5 rounded-md border-2 flex items-center justify-center flex-shrink-0 transition ${
+        checked || partial ? "bg-brand border-brand text-white" : "border-stroke hover:border-brand"
+      }`}
+    >
+      {checked ? <Check className="w-3.5 h-3.5" strokeWidth={3} /> : partial ? <Minus className="w-3.5 h-3.5" strokeWidth={3} /> : null}
+    </button>
+  );
+}
+
+/** "Move to" for the selected files: a folder, or out of folders. current is their shared folder, if they share one. */
+function MoveMenu({
+  folders,
+  current,
+  canUnfile,
+  onMove,
+}: {
+  folders: CourseFolder[];
+  current: number | null | undefined;
+  canUnfile: boolean;
+  onMove: (folderId: number | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const pick = (folderId: number | null) => {
+    setOpen(false);
+    onMove(folderId);
+  };
+  return (
+    <div className="relative">
+      <button className="btn-ghost px-3 py-1.5 text-sm" onClick={() => setOpen(!open)} disabled={folders.length === 0 && !canUnfile}>
+        <Folder className="w-4 h-4" /> Move to
+      </button>
+      <AnimatePresence>
+        {open && (
+          <>
+            <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: -4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              style={{ transformOrigin: "top right" }}
+              className="absolute right-0 top-10 z-20 w-56 card p-1.5 max-h-72 overflow-y-auto"
+            >
+              {folders.slice().sort(byName).map((f) => (
+                <button
+                  key={f.id}
+                  disabled={f.id === current}
+                  onClick={() => pick(f.id)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm text-left hover:bg-surface-2 disabled:opacity-40"
+                >
+                  <Folder className="w-4 h-4 text-muted" /> <span className="truncate">{f.name}</span>
+                </button>
+              ))}
+              {canUnfile && (
+                <button onClick={() => pick(null)} className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm text-left text-muted hover:bg-surface-2">
+                  <Inbox className="w-4 h-4" /> Out of folders
+                </button>
+              )}
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 function FileRow({
   file,
   index,
   folders,
   showFolder,
+  selected,
+  onToggle,
+  onDownload,
   onMove,
   onDelete,
 }: {
@@ -780,6 +943,9 @@ function FileRow({
   index: number;
   folders: CourseFolder[];
   showFolder: boolean;
+  selected: boolean;
+  onToggle: () => void;
+  onDownload: () => void;
   onMove: (folderId: number | null) => void;
   onDelete: () => void;
 }) {
@@ -791,8 +957,9 @@ function FileRow({
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, height: 0 }}
       transition={{ delay: Math.min(index, 15) * 0.02 }}
-      className="group relative flex items-center gap-4 px-5 py-3 hover:bg-surface-2/60 transition first:rounded-t-2xl last:rounded-b-2xl"
+      className={`group relative flex items-center gap-4 px-5 py-3 transition last:rounded-b-2xl ${selected ? "bg-brand-soft" : "hover:bg-surface-2/60"}`}
     >
+      <Checkbox checked={selected} onClick={onToggle} label={selected ? `Deselect ${file.name}` : `Select ${file.name}`} />
       <span className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center text-[10px] font-extrabold flex-shrink-0">
         {file.name.includes(".") ? file.name.split(".").pop()!.toUpperCase().slice(0, 4) : "FILE"}
       </span>
@@ -803,7 +970,7 @@ function FileRow({
           {showFolder && (folder ? ` · ${folder.name}` : " · not in a folder")}
         </p>
       </div>
-      <button onClick={() => setMenu(!menu)} className="icon-btn" title="Move or delete">
+      <button onClick={() => setMenu(!menu)} className="icon-btn" title="Download, move or delete">
         <MoreHorizontal className="w-4 h-4" />
       </button>
       <AnimatePresence>
@@ -817,6 +984,16 @@ function FileRow({
               style={{ transformOrigin: "top right" }}
               className="absolute right-4 top-12 z-20 w-56 card p-1.5 max-h-72 overflow-y-auto"
             >
+              <button
+                onClick={() => {
+                  setMenu(false);
+                  onDownload();
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm text-left hover:bg-surface-2"
+              >
+                <Download className="w-4 h-4 text-muted" /> Download
+              </button>
+              <hr className="border-stroke my-1.5" />
               <p className="px-3 pt-1 pb-1.5 text-xs font-bold uppercase tracking-wider text-muted">Move to</p>
               {folders.map((f) => (
                 <button

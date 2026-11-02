@@ -117,6 +117,36 @@ export const allFiles = async () => json<CourseFile[]>(await apiFetch(`/api/item
 
 export const deleteFiles = async (ids: number[]) => json(await send(`/api/items/files/delete`, "POST", { ids }), "Couldn't delete the files.");
 
+/** Hands a downloaded blob to the browser as a file to save. */
+function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+async function blobOf(res: Response, fallback: string) {
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || fallback);
+  return res.blob();
+}
+
+/** Downloads one file as itself, or several as one zip (in folders, as they're sorted in the course). */
+export async function downloadFiles(files: { id: number; name: string }[], zipName = "files") {
+  if (files.length === 0) return;
+  if (files.length === 1) {
+    const [file] = files;
+    saveBlob(await blobOf(await apiFetch(`/api/items/files/${file.id}/download`), `Couldn't download ${file.name}.`), file.name);
+    return;
+  }
+  const name = zipName.toLowerCase().endsWith(".zip") ? zipName : `${zipName}.zip`;
+  const res = await send(`/api/items/files/download`, "POST", { ids: files.map((f) => f.id), name });
+  saveBlob(await blobOf(res, "Couldn't download the files."), name);
+}
+
 /** The AI reads the courses out of pasted text; nothing is saved until they're created. */
 export const parseCourses = async (text: string) =>
   (await json<{ courses: CourseDraft[] }>(await send("/api/ai/courses/parse", "POST", { text }), "The AI couldn't read that.")).courses;

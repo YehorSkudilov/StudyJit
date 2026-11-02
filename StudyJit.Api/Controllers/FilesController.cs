@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -25,6 +26,8 @@ public record FileRow(
 public record MoveItemRequest([property: JsonPropertyName("folder_id")] int? FolderId);
 
 public record DeleteItemsRequest(int[] Ids);
+
+public record DownloadFilesRequest(int[] Ids, string? Name = null);
 
 public record YouTubeRequest(string? Url, string? Folder, int? Course = null);
 
@@ -82,6 +85,73 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
             storage.Delete(file.Path);
         await studySets.FoldersChangedAsync(files.Select(f => f.FolderId), HttpContext.RequestAborted);
         return Ok(Success());
+    }
+
+    /// <summary>The file itself, as an attachment.</summary>
+    [HttpGet("{id:int}/download")]
+    public async Task<IActionResult> Download(int id, CancellationToken ct)
+    {
+        var userId = me.Id;
+        var file = await db.Files.FirstOrDefaultAsync(f => f.Id == id && f.UserId == userId, ct);
+        if (file == null || !System.IO.File.Exists(file.Path))
+            return NotFoundError("File not found.");
+        return PhysicalFile(file.Path, file.MimeType ?? "application/octet-stream", file.Name, enableRangeProcessing: true);
+    }
+
+    /// <summary>
+    /// Several files in one zip, each inside a folder named after its course folder (files outside folders sit at the
+    /// top). The zip is built in a temporary file, removed once it's sent.
+    /// </summary>
+    [HttpPost("download")]
+    public async Task<IActionResult> DownloadMany(DownloadFilesRequest request, CancellationToken ct)
+    {
+        if (request.Ids is not { Length: > 0 })
+            return BadRequestError("No file IDs provided.");
+        var userId = me.Id;
+        var files = await db.Files.Where(f => f.UserId == userId && request.Ids.Contains(f.Id)).OrderBy(f => f.Name).ToListAsync(ct);
+        files = files.Where(f => System.IO.File.Exists(f.Path)).ToList();
+        if (files.Count == 0)
+            return NotFoundError("Files not found.");
+        var folderIds = files.Select(f => f.FolderId).OfType<int>().Distinct().ToList();
+        var folders = await db.Folders.Where(f => f.UserId == userId && folderIds.Contains(f.Id)).ToDictionaryAsync(f => f.Id, f => f.Name, ct);
+
+        var zipPath = Path.Combine(Path.GetTempPath(), $"studyjit-{Guid.NewGuid():N}.zip");
+        try
+        {
+            await using (var output = new FileStream(zipPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
+            {
+                var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in files)
+                {
+                    var folder = file.FolderId is { } id && folders.TryGetValue(id, out var name) ? FileStorage.SafeName(name) + "/" : "";
+                    var entryName = UniqueEntry(used, folder, FileStorage.SafeName(file.Name));
+                    var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
+                    entry.LastWriteTime = file.UploadedAt;
+                    await using var source = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+                    await using var target = entry.Open();
+                    await source.CopyToAsync(target, ct);
+                }
+            }
+        }
+        catch
+        {
+            System.IO.File.Delete(zipPath);
+            throw;
+        }
+
+        var zipName = FileStorage.SafeName(string.IsNullOrWhiteSpace(request.Name) ? "files" : request.Name);
+        var stream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+        return File(stream, "application/zip", zipName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? zipName : zipName + ".zip");
+    }
+
+    /// <summary>"notes.pdf", then "notes (2).pdf" if the zip already holds one.</summary>
+    static string UniqueEntry(HashSet<string> used, string folder, string name)
+    {
+        var entry = folder + name;
+        for (var n = 2; !used.Add(entry); n++)
+            entry = $"{folder}{Path.GetFileNameWithoutExtension(name)} ({n}){Path.GetExtension(name)}";
+        return entry;
     }
 
     /// <summary>Moves a file into a files folder (or to the top with a null folder_id).</summary>
