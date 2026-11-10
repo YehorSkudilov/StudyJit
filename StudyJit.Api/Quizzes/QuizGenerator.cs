@@ -18,6 +18,17 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
     const long MaxImageBytes = 10 * 1024 * 1024;
     const int MaxImages = 10;
 
+    /// <summary>The files a quiz is made from: its own, its study set's folder's, and for an exam its study sets' (<paramref name="sources"/>).</summary>
+    public static Task<List<StoredFile>> FilesOfAsync(ApiDbContext db, Quiz quiz, List<Quiz> sources, CancellationToken ct)
+    {
+        var quizIds = sources.Select(q => q.Id).Append(quiz.Id).ToList();
+        var folderIds = sources.Select(q => q.FolderId).Append(quiz.FolderId).OfType<int>().ToList();
+        return db.Files.AsNoTracking().Where(f => f.UserId == quiz.UserId && (
+                db.QuizFiles.Any(l => l.FileId == f.Id && quizIds.Contains(l.QuizId))
+                || (f.FolderId != null && folderIds.Contains(f.FolderId.Value) && f.CourseId == quiz.CourseId)))
+            .ToListAsync(ct);
+    }
+
     public async Task GenerateAsync(int quizId, CancellationToken ct)
     {
         var quiz = await db.Quizzes.FirstOrDefaultAsync(q => q.Id == quizId, ct);
@@ -35,12 +46,7 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
             var sources = quiz.Kind == QuizKind.Exam && quiz.SourceQuizIds.Count > 0
                 ? await db.Quizzes.AsNoTracking().Where(q => quiz.SourceQuizIds.Contains(q.Id) && q.UserId == quiz.UserId).ToListAsync(ct)
                 : [];
-            var quizIds = sources.Select(q => q.Id).Append(quizId).ToList();
-            var folderIds = sources.Select(q => q.FolderId).Append(quiz.FolderId).OfType<int>().ToList();
-            var files = await db.Files.Where(f => f.UserId == quiz.UserId && (
-                    db.QuizFiles.Any(l => l.FileId == f.Id && quizIds.Contains(l.QuizId))
-                    || (f.FolderId != null && folderIds.Contains(f.FolderId.Value) && f.CourseId == quiz.CourseId)))
-                .ToListAsync(ct);
+            var files = await FilesOfAsync(db, quiz, sources, ct);
             foreach (var set in sources.Where(s => !string.IsNullOrWhiteSpace(s.Summary)))
                 source.Texts.Add(($"Study guide: {set.Name}", set.Summary!));
             foreach (var set in sources.Where(s => !string.IsNullOrWhiteSpace(s.CheatSheet)))

@@ -118,7 +118,7 @@ public static partial class FilePeek
         return string.Join(" — ", parts.Select(p => p.Trim()).Where(p => p.Length > 0));
     }
 
-    static string? Inflate(byte[] data)
+    internal static string? Inflate(byte[] data)
     {
         try
         {

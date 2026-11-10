@@ -1,4 +1,4 @@
-import { BookOpenText, Brain, ClipboardCheck, FileCode2, Layers, PenLine, Puzzle, ScrollText, Target, Zap, type LucideIcon } from "lucide-react";
+import { BookOpenText, Brain, ClipboardCheck, FileCode2, Layers, PenLine, Presentation, Puzzle, ScrollText, Target, Zap, type LucideIcon } from "lucide-react";
 import type { StudyMode, StudyQuiz } from "@/lib/study";
 
 export interface ModeInfo {
@@ -9,11 +9,22 @@ export interface ModeInfo {
   gradient: string;
   /** Why the mode can't run on this set, or null when it can. */
   unavailable: (quiz: StudyQuiz) => string | null;
+  /** Works from the files themselves, so it's open before (and while) the set is generated. */
+  fromFiles?: boolean;
 }
 
 const needsQuestions = (q: StudyQuiz) => (q.questions.length ? null : "Generate questions first");
 
 export const modes: ModeInfo[] = [
+  {
+    mode: "slides",
+    title: "Slides",
+    blurb: "Page through the lecture slides this set is made from",
+    icon: Presentation,
+    gradient: "from-orange-500 to-red-500",
+    unavailable: (q) => (q.slides.length ? null : "No slides in this set's files"),
+    fromFiles: true,
+  },
   {
     mode: "learn",
     title: "Learn",

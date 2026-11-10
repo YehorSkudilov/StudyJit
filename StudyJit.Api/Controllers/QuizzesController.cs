@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using StudyJit.Api.Auth;
 using StudyJit.Api.Data;
+using StudyJit.Api.Files;
 using StudyJit.Api.Quizzes;
 
 namespace StudyJit.Api.Controllers;
@@ -18,6 +19,12 @@ public record ShortAnswerDto(int Id, string Question, string Answer, List<string
 public record WrittenAnswerDto(int Id, string Question, string Kind,
     [property: JsonPropertyName("model_answer")] string ModelAnswer,
     [property: JsonPropertyName("key_points")] List<string> KeyPoints);
+
+/// <summary>
+/// One of a set's files that is lecture slides. Format "pdf" opens in the website's slide viewer; "presentation"
+/// (PowerPoint, Keynote, …) is offered as a download.
+/// </summary>
+public record SlideDeckDto(int Id, string Name, long Size, string Format);
 
 public record QuizSummary(
     int Id,
@@ -54,7 +61,9 @@ public record QuizDetail(
     List<StatementDto> Statements,
     [property: JsonPropertyName("short_answers")] List<ShortAnswerDto> ShortAnswers,
     [property: JsonPropertyName("written_answers")] List<WrittenAnswerDto> WrittenAnswers,
-    GenerationProgressDto? Progress);
+    GenerationProgressDto? Progress,
+    /// <summary>The slides among the files it's made from, in name order (Lecture 2 before Lecture 10).</summary>
+    List<SlideDeckDto> Slides);
 
 public record CreateQuizRequest(
     string? Name,
@@ -133,8 +142,23 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
             q.Statements.OrderBy(x => x.Id).Select(x => new StatementDto(x.Id, x.Statement, x.IsTrue, x.Explanation)).ToList(),
             q.ShortAnswers.OrderBy(x => x.Id).Select(x => new ShortAnswerDto(x.Id, x.Question, x.Answer, x.Alternatives, x.Explanation)).ToList(),
             q.WrittenAnswers.OrderBy(x => x.Id).Select(x => new WrittenAnswerDto(x.Id, x.Question, x.Kind, x.ModelAnswer, x.KeyPoints)).ToList(),
-            progress.Get(q.Id)));
+            progress.Get(q.Id), await Slides(q, HttpContext.RequestAborted)));
     }
+
+    async Task<List<SlideDeckDto>> Slides(Quiz quiz, CancellationToken ct)
+    {
+        var sources = quiz.Kind == QuizKind.Exam && quiz.SourceQuizIds.Count > 0
+            ? await db.Quizzes.AsNoTracking().Where(q => quiz.SourceQuizIds.Contains(q.Id) && q.UserId == quiz.UserId).ToListAsync(ct)
+            : [];
+        var decks = new List<SlideDeckDto>();
+        foreach (var file in await QuizGenerator.FilesOfAsync(db, quiz, sources, ct))
+            if (await SlideDecks.FormatAsync(file.Path, file.Name, ct) is { } format)
+                decks.Add(new SlideDeckDto(file.Id, file.Name, file.Size, format));
+        return decks.OrderBy(d => NaturalKey(d.Name), StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    static string NaturalKey(string name) =>
+        System.Text.RegularExpressions.Regex.Replace(name, @"\d+", m => m.Value.PadLeft(10, '0'));
 
     [HttpPost("create")]
     [ProducesResponseType<CreateQuizResponse>(StatusCodes.Status200OK)]

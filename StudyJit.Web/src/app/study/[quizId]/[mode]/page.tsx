@@ -14,6 +14,7 @@ import TrueFalse from "@/components/study/TrueFalse";
 import Write from "@/components/study/Write";
 import CheatSheet from "@/components/study/CheatSheet";
 import ExamAnswers from "@/components/study/ExamAnswers";
+import Slides from "@/components/study/Slides";
 
 const components = {
   learn: Learn,
@@ -26,6 +27,7 @@ const components = {
   answers: ExamAnswers,
   guide: Guide,
   cheatsheet: CheatSheet,
+  slides: Slides,
 };
 
 /** /study/{quizId}/{mode}: one study session, full screen. */

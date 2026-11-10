@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { AlertTriangle, Check, ChevronLeft, ClipboardCheck, FileText, Folder, Loader2, Lock, RefreshCw, Trash2, Wand2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, ClipboardCheck, FileText, Folder, Loader2, Lock, Presentation, RefreshCw, Trash2, Wand2 } from "lucide-react";
 import AlertPopup from "@/components/AlertPopup";
 import ScoreRing from "@/components/ui/ScoreRing";
 import GenerationProgress, { type GenerationProgressInfo } from "@/components/GenerationProgress";
@@ -185,7 +185,13 @@ export default function QuizDetailsPage() {
         )}
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
           {modes.map((m, i) => {
-            const blocked = quiz ? (hasQuestions ? m.unavailable(quiz) : generating ? "Generating…" : "Not generated yet") : "Loading";
+            const blocked = quiz
+              ? m.fromFiles || hasQuestions
+                ? m.unavailable(quiz)
+                : generating
+                ? "Generating…"
+                : "Not generated yet"
+              : "Loading";
             return (
               <motion.button
                 key={m.mode}
@@ -241,12 +247,20 @@ export default function QuizDetailsPage() {
               </ul>
             ) : files.length > 0 ? (
               <ul className="flex flex-col gap-2">
-                {files.map((f) => (
-                  <li key={f.id} className="flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3">
-                    <FileText className="w-4 h-4 text-brand" />
-                    <span className="flex-1 font-medium truncate">{f.name}</span>
-                  </li>
-                ))}
+                {files.map((f) => {
+                  const deck = quiz?.slides.find((d) => d.id === f.id);
+                  return (
+                    <li key={f.id} className="flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3">
+                      {deck ? <Presentation className="w-4 h-4 text-orange-500" /> : <FileText className="w-4 h-4 text-brand" />}
+                      <span className="flex-1 font-medium truncate">{f.name}</span>
+                      {deck && quizId && (
+                        <Link href={`${studyHref(quizId, "slides")}?deck=${deck.id}`} className="chip bg-orange-500/15 text-orange-600 dark:text-orange-400 hover:bg-orange-500/25">
+                          <Presentation className="w-3 h-3" /> {deck.format === "pdf" ? "View slides" : "Slides"}
+                        </Link>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="text-sm text-muted">{folder ? "This folder is empty." : "This set was made before folders; it keeps the files it was made from."}</p>

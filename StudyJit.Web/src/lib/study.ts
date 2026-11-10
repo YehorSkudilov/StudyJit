@@ -63,6 +63,14 @@ export async function gradeWritten(id: number, answer: string): Promise<WrittenG
   return data;
 }
 
+/** One of the set's files that is lecture slides: "pdf" opens in the slide viewer, "presentation" (PowerPoint, Keynote…) downloads. */
+export interface SlideDeck {
+  id: number;
+  name: string;
+  size: number;
+  format: "pdf" | "presentation";
+}
+
 export interface StudyQuiz {
   id: number;
   name: string;
@@ -74,11 +82,13 @@ export interface StudyQuiz {
   statements: Statement[];
   shortAnswers: ShortAnswer[];
   writtenAnswers: WrittenAnswer[];
+  /** The slides among the files it's made from. */
+  slides: SlideDeck[];
   lastScore: number | null;
   status: string;
 }
 
-export type StudyMode = "learn" | "flashcards" | "practice" | "test" | "match" | "truefalse" | "write" | "answers" | "guide" | "cheatsheet";
+export type StudyMode = "learn" | "flashcards" | "practice" | "test" | "match" | "truefalse" | "write" | "answers" | "guide" | "cheatsheet" | "slides";
 
 export async function loadQuiz(id: number): Promise<StudyQuiz> {
   const [res] = await Promise.all([apiFetch(`/api/items/quizzes/get/${id}`), loadProgress(id)]);
@@ -108,6 +118,7 @@ export async function loadQuiz(id: number): Promise<StudyQuiz> {
         keyPoints: w.key_points,
       })
     ),
+    slides: data.slides ?? [],
     lastScore: data.last_score ?? null,
     status: data.generation_status,
   };
