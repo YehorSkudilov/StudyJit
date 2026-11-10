@@ -10,7 +10,12 @@ export type Admin = {
   api: AdminApi;
   go: (route: string) => void;
   toast: (text: string) => void;
+  /** Asks in the page's own dialog (not the browser's); true when confirmed. */
+  ask: (question: Question) => Promise<boolean>;
 };
+
+/** A dialog's question. With <paramref name="alert"/> it only says something, with an OK button. */
+export type Question = { title: string; message?: string; confirmLabel?: string; danger?: boolean; alert?: boolean };
 
 export const AdminContext = createContext<Admin | null>(null);
 
@@ -46,15 +51,23 @@ export function useLoad<T>(load: () => Promise<T>, key: string) {
   return { data, error, busy, reload };
 }
 
+/** Calls <paramref name="tick"/> every <paramref name="seconds"/> while the tab is visible. */
+export function useEvery(seconds: number, tick: () => void) {
+  useEffect(() => {
+    const timer = setInterval(() => document.visibilityState === "visible" && tick(), seconds * 1000);
+    return () => clearInterval(timer);
+  }, [seconds, tick]);
+}
+
 /**
  * Runs an action after an optional confirm, then reloads; a failure shows as an alert. True when it ran.
  */
 export function useAct(reload?: () => void) {
-  const { toast } = useAdmin();
+  const { toast, ask } = useAdmin();
   const [working, setWorking] = useState(false);
   const act = useCallback(
-    async (action: () => Promise<unknown>, options: { confirm?: string; done?: string } = {}) => {
-      if (options.confirm && !window.confirm(options.confirm)) return false;
+    async (action: () => Promise<unknown>, options: { confirm?: string; confirmLabel?: string; danger?: boolean; done?: string } = {}) => {
+      if (options.confirm && !(await ask({ ...question(options.confirm), confirmLabel: options.confirmLabel, danger: options.danger }))) return false;
       setWorking(true);
       try {
         await action();
@@ -62,15 +75,51 @@ export function useAct(reload?: () => void) {
         reload?.();
         return true;
       } catch (e) {
-        if (!(e instanceof SessionExpiredError)) window.alert(`Couldn't do that: ${(e as Error).message}`);
+        if (!(e instanceof SessionExpiredError)) await ask({ title: "Couldn't do that", message: (e as Error).message, alert: true });
         return false;
       } finally {
         setWorking(false);
       }
     },
-    [reload, toast],
+    [reload, toast, ask],
   );
   return { act, working };
+}
+
+/** "Close the lobby? Everyone goes back." → the question as the title, the rest as the message. */
+function question(text: string): Question {
+  const end = text.indexOf("?");
+  return end < 0 || end === text.length - 1 ? { title: text } : { title: text.slice(0, end + 1), message: text.slice(end + 1).trim() };
+}
+
+/** The dialog <see cref="Admin.ask"/> shows. Escape or a click outside it is Cancel. */
+export function QuestionDialog({ question: q, onAnswer }: { question: Question; onAnswer: (yes: boolean) => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => e.key === "Escape" && onAnswer(false);
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onAnswer]);
+
+  return (
+    <div className={s.backdrop} onClick={() => onAnswer(false)}>
+      <div className={s.dialog} role="dialog" aria-modal="true" aria-labelledby="dialog-title" onClick={(e) => e.stopPropagation()}>
+        <h2 id="dialog-title" className={s.dialogTitle}>
+          {q.title}
+        </h2>
+        {q.message && <p className={s.caption}>{q.message}</p>}
+        <div className={s.dialogButtons}>
+          {!q.alert && (
+            <button className={s.buttonQuiet} onClick={() => onAnswer(false)}>
+              Cancel
+            </button>
+          )}
+          <button className={q.danger ? s.buttonDanger : s.button} onClick={() => onAnswer(true)} autoFocus>
+            {q.confirmLabel ?? (q.alert ? "OK" : "Confirm")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function Head({ title, caption, onRefresh, children }: { title: string; caption?: string; onRefresh?: () => void; children?: ReactNode }) {

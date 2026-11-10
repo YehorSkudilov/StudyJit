@@ -228,6 +228,16 @@ export class AdminApi {
   generation = () => this.get<GenerationResponse>("api/admin/generation");
   retryQuiz = (id: number) => this.send("POST", `api/admin/quizzes/${id}/retry`);
 
+  deployments = () => this.get<DeploymentsOverview>("api/admin/deployments");
+  runs = () => this.get<Runs>("api/admin/deployments/runs");
+  run = (id: number) => this.get<Run>(`api/admin/deployments/runs/${id}`);
+  /** SuperAdmin only. Makes the repository public first; it goes private again when the last run has finished. */
+  runWorkflow = (id: number, inputs: Record<string, string>) => this.send("POST", `api/admin/deployments/workflows/${id}/run`, { inputs });
+  /** SuperAdmin only. */
+  cancelRun = (id: number) => this.send("POST", `api/admin/deployments/runs/${id}/cancel`);
+  /** SuperAdmin only. The failed jobs of a failed run, all of it otherwise. */
+  rerun = (id: number) => this.send("POST", `api/admin/deployments/runs/${id}/rerun`);
+
   private async get<T>(path: string): Promise<T> {
     const response = await this.withToken("GET", path);
     return (await response.json()) as T;
@@ -312,3 +322,77 @@ export class AdminApi {
 }
 
 const userPath = (id: string, action: string) => `api/admin/users/${encodeURIComponent(id)}/${action}`;
+
+// The Deployments tab (StudyJit.Api/Admin/Deployments).
+
+export type Repository = { fullName: string; url: string; visibility: string; isPrivate: boolean; defaultBranch: string; pushedUtc?: string | null };
+
+/** state: off, starting, idle (private, nothing running), running (public while runs go) or error. */
+export type KeeperStatus = { state: string; message: string; checkedUtc?: string | null; lastChange?: string | null; lastChangeUtc?: string | null };
+
+export type Commit = { sha: string; message: string; author?: string | null; authorAvatar?: string | null; dateUtc?: string | null; url: string; isMerge: boolean };
+
+export type Unpublished = {
+  versionFound: boolean;
+  version?: string | null;
+  versionCommit?: Commit | null;
+  commits: number;
+  merges: number;
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+  authors: string[];
+  compareUrl?: string | null;
+  scanned?: number | null;
+  recent: Commit[];
+};
+
+/** type: string, boolean, choice, number, environment, or section (a title, not an input). */
+export type WorkflowInput = { name: string; description?: string | null; type: string; required: boolean; default?: string | null; options: string[] };
+
+export type Workflow = {
+  id: number;
+  name: string;
+  path: string;
+  state: string;
+  url: string;
+  isPublish: boolean;
+  canRun: boolean;
+  inputs: WorkflowInput[];
+  lastRun?: Run | null;
+  typicalSeconds?: number | null;
+};
+
+export type Step = { number: number; name: string; status: string; conclusion?: string | null; startedUtc?: string | null; completedUtc?: string | null };
+
+export type Job = { id: number; name: string; status: string; conclusion?: string | null; startedUtc?: string | null; completedUtc?: string | null; url: string; steps: Step[] };
+
+export type Progress = { jobsTotal: number; jobsDone: number; jobsRunning: number; stepsTotal: number; stepsDone: number; fraction: number; current?: string | null };
+
+/** status is GitHub's: queued, waiting, requested, pending, in_progress or completed (then conclusion says how). */
+export type Run = {
+  id: number;
+  workflowId: number;
+  name: string;
+  title: string;
+  event: string;
+  status: string;
+  conclusion?: string | null;
+  branch: string;
+  sha: string;
+  actor?: string | null;
+  actorAvatar?: string | null;
+  runNumber: number;
+  attempt: number;
+  createdUtc: string;
+  startedUtc?: string | null;
+  updatedUtc: string;
+  url: string;
+  typicalSeconds?: number | null;
+  progress?: Progress | null;
+  jobs?: Job[] | null;
+};
+
+export type DeploymentsOverview = { repository: Repository; keeper: KeeperStatus; autoPrivate: boolean; unpublished: Unpublished; workflows: Workflow[] };
+
+export type Runs = { repository: Repository; keeper: KeeperStatus; runs: Run[] };

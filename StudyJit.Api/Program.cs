@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StudyJit.Api;
 using StudyJit.Api.Admin;
+using StudyJit.Api.Admin.Deployments;
 using StudyJit.Api.Auth;
 using StudyJit.Api.Data;
 using StudyJit.Api.Files;
@@ -120,6 +121,14 @@ builder.Services.AddScoped<StudySetSync>();
 builder.Services.AddSingleton<QuizGenerationQueue>();
 builder.Services.AddSingleton<GenerationProgress>();
 builder.Services.AddHostedService<QuizGenerationWorker>();
+
+// Admin site: Deployments (GitHub Actions)
+builder.Services.AddOptions<DeploymentsOptions>().Bind(builder.Configuration.GetSection(DeploymentsOptions.Section));
+builder.Services.AddHttpClient(GitHubActions.ClientName, GitHubActions.Configure);
+builder.Services.AddSingleton<GitHubActions>();
+builder.Services.AddSingleton<DeploymentsService>();
+builder.Services.AddSingleton<RepoVisibilityKeeper>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RepoVisibilityKeeper>());
 
 // The website (StudyJit.Web) and the admin site (StudyJit.AdminWeb) call the API from their own addresses: their
 // origins, from Cors__AllowedOrigins (comma-separated). Bearer tokens, no cookies, so no credentials. Unset: no browser

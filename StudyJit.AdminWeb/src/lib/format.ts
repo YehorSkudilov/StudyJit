@@ -50,3 +50,23 @@ export const initials = (name: string | undefined, email: string) => {
   const parts = source.split(/[\s@._-]+/).filter(Boolean);
   return ((parts[0]?.[0] ?? "?") + (name?.trim() && parts[1] ? parts[1][0] : "")).toUpperCase();
 };
+
+/** Seconds as "12:05". */
+export const clock = (seconds: number) => {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+/** A length of time, e.g. "45 s", "12 min", "1 h 5 min". */
+export const seconds = (value: number) => {
+  const s = Math.max(0, Math.round(value));
+  if (s < 60) return `${s} s`;
+  const minutes = Math.round(s / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+};
+
+/** "workflow_dispatch" / "BuildMuscle" → "Workflow dispatch" / "Build muscle". */
+export const words = (value: string) => {
+  const spaced = value.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+};

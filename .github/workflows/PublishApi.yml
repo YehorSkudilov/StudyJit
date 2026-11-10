@@ -71,6 +71,13 @@ jobs:
             # Admin site: accounts made SuperAdmin at startup (register on the website first)
             Admin__BootstrapEmails=${{ vars.ADMIN_BOOTSTRAP_EMAILS }}
 
+            # Admin site's Deployments tab: runs this repository's workflows, and keeps it private except while they run.
+            # A fine-grained token for this repository with Actions and Administration (read and write) and Contents
+            # (read); leave the secret unset to turn the tab off.
+            Deployments__GitHubToken=${{ secrets.ADMIN_GITHUB_TOKEN }}
+            Deployments__Repository=${{ github.repository }}
+            Deployments__AutoPrivate=${{ vars.DEPLOYMENTS_AUTO_PRIVATE || 'true' }}
+
             # The website and the admin site, the only sites allowed to call the API from a browser
             Cors__AllowedOrigins=${{ vars.WEB_URL }},${{ vars.ADMIN_WEB_URL }}
 

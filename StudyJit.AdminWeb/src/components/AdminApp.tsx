@@ -3,17 +3,18 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { AdminApi, apiUrl } from "@/lib/api";
 import { Dashboard } from "./Dashboard";
+import { Deployments } from "./Deployments";
 import { Generation } from "./Generation";
 import { Settings } from "./Settings";
 import { UserDetailScreen } from "./UserDetail";
 import { Users } from "./Users";
-import { AdminContext, type Admin } from "./ui";
+import { AdminContext, QuestionDialog, type Admin, type Question } from "./ui";
 import s from "./admin.module.css";
 
 // The whole admin site is this one page (a static export can't have a page per user), so screens are picked by the
-// part after # in the address: #/users?filter=new, #/user/<id>, #/generation, #/settings; anything else is the dashboard.
+// part after # in the address: #/users?filter=new, #/user/<id>, #/generation, #/deployments, #/settings; anything else is the dashboard.
 
-type Route = { screen: "dashboard" | "users" | "user" | "generation" | "settings"; id?: string; filter?: string | null; create?: boolean };
+type Route = { screen: "dashboard" | "users" | "user" | "generation" | "deployments" | "settings"; id?: string; filter?: string | null; create?: boolean };
 
 function parse(hash: string): Route {
   const [path, query] = hash.replace(/^#\/?/, "").split("?");
@@ -23,7 +24,7 @@ function parse(hash: string): Route {
     return { screen, filter: params.get("filter"), create: params.get("new") === "1" };
   }
   if (screen === "user" && id) return { screen, id: decodeURIComponent(id) };
-  if (screen === "generation" || screen === "settings") return { screen };
+  if (screen === "generation" || screen === "deployments" || screen === "settings") return { screen };
   return { screen: "dashboard" };
 }
 
@@ -31,6 +32,7 @@ const nav: [Route["screen"], string, string][] = [
   ["dashboard", "Dashboard", "#/"],
   ["users", "Users", "#/users"],
   ["generation", "Generation", "#/generation"],
+  ["deployments", "Deployments", "#/deployments"],
   ["settings", "Settings", "#/settings"],
 ];
 
@@ -72,7 +74,18 @@ export function AdminApp() {
     setTimeout(() => setToastText((current) => (current === text ? "" : current)), 1800);
   }, []);
 
-  const admin: Admin = useMemo(() => ({ api, go: (r: string) => (window.location.hash = r), toast }), [api, toast]);
+  // The question on screen, and who's waiting for the answer.
+  const [asking, setAsking] = useState<{ question: Question; answer: (yes: boolean) => void } | null>(null);
+  const ask = useCallback((question: Question) => new Promise<boolean>((answer) => setAsking({ question, answer })), []);
+  const answer = useCallback(
+    (yes: boolean) => {
+      asking?.answer(yes);
+      setAsking(null);
+    },
+    [asking],
+  );
+
+  const admin: Admin = useMemo(() => ({ api, go: (r: string) => (window.location.hash = r), toast, ask }), [api, toast, ask]);
 
   if (state === "checking") return <div className={s.signIn} />;
   if (state === "signedOut")
@@ -119,10 +132,12 @@ export function AdminApp() {
           {route.screen === "users" && <Users filter={route.filter ?? null} create={route.create ?? false} key={String(route.create)} />}
           {route.screen === "user" && <UserDetailScreen id={route.id!} key={route.id} />}
           {route.screen === "generation" && <Generation />}
+          {route.screen === "deployments" && <Deployments />}
           {route.screen === "settings" && <Settings />}
         </main>
       </div>
       {toastText && <div className={s.toast}>{toastText}</div>}
+      {asking && <QuestionDialog question={asking.question} onAnswer={answer} />}
     </AdminContext.Provider>
   );
 }
