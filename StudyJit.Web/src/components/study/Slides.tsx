@@ -1,9 +1,9 @@
 "use client";
 
-import { motion } from "framer-motion";
-import { ChevronLeft, ChevronRight, Download, Loader2, Maximize2, Minimize2, Presentation } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { BookOpen, ChevronLeft, ChevronRight, Download, Loader2, Maximize2, Minimize2, Presentation, RotateCcw } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { downloadFiles } from "@/lib/courses";
 import type { SlideDeck, StudyQuiz } from "@/lib/study";
@@ -22,21 +22,34 @@ function loadPdfJs() {
   return pdfJs;
 }
 
-const pageKey = (deckId: number) => `studyjit.slides.${deckId}`;
+/** Where the reader is in a deck: the slide at the top of the view, and how far down it (0 to 1, gap included). */
+interface Position {
+  page: number;
+  fraction: number;
+}
 
-function savedPage(deckId: number) {
+const START: Position = { page: 1, fraction: 0 };
+const positionKey = (deckId: number) => `studyjit.slides.${deckId}`;
+
+/** Where the reader left off in a deck (like a bookmark), kept in this browser. */
+function savedPosition(deckId: number): Position {
   try {
-    return Number(localStorage.getItem(pageKey(deckId))) || 1;
+    const saved = localStorage.getItem(positionKey(deckId));
+    if (!saved) return START;
+    const value = JSON.parse(saved);
+    // Earlier versions kept just the slide number.
+    if (typeof value === "number") return { page: value || 1, fraction: 0 };
+    return { page: Number(value.page) || 1, fraction: Math.min(1, Math.max(0, Number(value.fraction) || 0)) };
   } catch {
-    return 1;
+    return START;
   }
 }
 
-function savePage(deckId: number, page: number) {
+function savePosition(deckId: number, position: Position) {
   try {
-    localStorage.setItem(pageKey(deckId), String(page));
+    localStorage.setItem(positionKey(deckId), JSON.stringify(position));
   } catch {
-    // Storage blocked: it starts from the first slide next time.
+    // Storage blocked: it opens at the start next time.
   }
 }
 
@@ -47,19 +60,20 @@ function initialDeck(decks: SlideDeck[]) {
   return decks.find((d) => d.id === asked)?.id ?? decks[0]?.id ?? null;
 }
 
-/** The lecture slides a set is made from, paged through one at a time with PDF.js. */
+/** The lecture slides a set is made from, read like a book: scrolled through, reopened where you left off. */
 export default function Slides({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => void }) {
   const decks = quiz.slides;
   const [deckId, setDeckId] = useState<number | null>(() => initialDeck(decks));
   const deck = decks.find((d) => d.id === deckId) ?? decks[0];
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
-  const [page, setPage] = useState(1);
+  const [reading, setReading] = useState({ page: 1, progress: 0 });
   const [error, setError] = useState<string | null>(null);
 
   // Load the chosen deck's PDF.
   useEffect(() => {
     setDoc(null);
     setError(null);
+    setReading({ page: 1, progress: 0 });
     if (!deck || deck.format !== "pdf") return;
     let live = true;
     let loaded: PDFDocumentProxy | null = null;
@@ -73,7 +87,6 @@ export default function Slides({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =
         loaded.destroy();
         return;
       }
-      setPage(Math.min(savedPage(deck.id), loaded.numPages));
       setDoc(loaded);
     })().catch((e) => live && setError((e as Error).message || "Couldn't open these slides."));
     return () => {
@@ -83,26 +96,17 @@ export default function Slides({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =
   }, [deck]);
 
   const pages = doc?.numPages ?? 0;
-  const go = useCallback(
-    (to: number) => {
-      if (!deck || !pages) return;
-      const next = Math.min(pages, Math.max(1, to));
-      setPage(next);
-      savePage(deck.id, next);
-    },
-    [deck, pages]
-  );
 
   return (
     <StudyShell
       mode="Slides"
       title={deck ? `${quiz.name} · ${deck.name}` : quiz.name}
-      progress={pages ? page / pages : undefined}
+      progress={pages ? reading.progress : undefined}
       onExit={onExit}
-      right={pages > 0 && <ShellStat>{`${page} / ${pages}`}</ShellStat>}
+      right={pages > 0 && <ShellStat>{`${reading.page} / ${pages}`}</ShellStat>}
     >
       {decks.length > 1 && (
-        <div className="-mx-4 px-4 mb-5 flex gap-2 overflow-x-auto pb-1">
+        <div className="-mx-4 px-4 mb-4 -mt-4 sm:-mt-6 flex gap-2 overflow-x-auto pb-1">
           {decks.map((d) => (
             <button
               key={d.id}
@@ -134,23 +138,152 @@ export default function Slides({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =
           Opening {deck.name}…
         </div>
       ) : (
-        <Viewer key={deck.id} doc={doc} deck={deck} page={page} go={go} />
+        <Reader key={deck.id} doc={doc} deck={deck} onRead={setReading} />
       )}
     </StudyShell>
   );
 }
 
-function Viewer({ doc, deck, page, go }: { doc: PDFDocumentProxy; deck: SlideDeck; page: number; go: (page: number) => void }) {
-  const frame = useRef<HTMLDivElement>(null);
+const GAP = 16;
+
+/**
+ * Every slide in one scrolling column. Where you are is saved as you scroll (the slide at the top and how far into
+ * it), so the deck reopens there, even at another window size; "Start over" goes back to the first slide.
+ */
+function Reader({
+  doc,
+  deck,
+  onRead,
+}: {
+  doc: PDFDocumentProxy;
+  deck: SlideDeck;
+  onRead: (reading: { page: number; progress: number }) => void;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const pageEls = useRef<(HTMLDivElement | null)[]>([]);
+  const position = useRef<Position>(savedPosition(deck.id));
+  const [sizes, setSizes] = useState<{ width: number; height: number }[] | null>(null);
+  const [box, setBox] = useState({ width: 0, height: 0 });
+  const [near, setNear] = useState<Set<number>>(() => new Set());
+  const [current, setCurrent] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
+  const [resumed, setResumed] = useState<number | null>(() => (position.current.page > 1 || position.current.fraction > 0.05 ? position.current.page : null));
   const pages = doc.numPages;
+
+  // Every page's size up front, so the column has its full height before anything is drawn and a saved place can be scrolled to.
+  useEffect(() => {
+    let live = true;
+    Promise.all(Array.from({ length: pages }, (_, i) => doc.getPage(i + 1).then((p) => p.getViewport({ scale: 1 }))))
+      .then((viewports) => live && setSizes(viewports.map((v) => ({ width: v.width, height: v.height }))))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [doc, pages]);
+
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const measure = () => setBox({ width: el.clientWidth, height: el.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Slides fit the width, but never taller than the view, so a whole slide is always on screen.
+  const widthOf = (i: number) => {
+    if (!sizes) return 0;
+    const s = sizes[i];
+    return Math.max(0, Math.min(box.width, ((box.height - GAP) * s.width) / s.height));
+  };
+
+  const topOf = (page: number) => pageEls.current[page - 1]?.offsetTop ?? 0;
+
+  const scrollToPosition = useCallback((p: Position, smooth = false) => {
+    const el = scroller.current;
+    const pageEl = pageEls.current[p.page - 1];
+    if (!el || !pageEl) return;
+    el.scrollTo({ top: pageEl.offsetTop + p.fraction * (pageEl.offsetHeight + GAP), behavior: smooth ? "smooth" : "auto" });
+  }, []);
+
+  // Open at the saved place, and stay on it when the size changes (a resize, full screen).
+  useLayoutEffect(() => {
+    if (sizes && box.width) scrollToPosition(position.current);
+  }, [sizes, box.width, box.height, fullscreen, scrollToPosition]);
+
+  // Draw only the slides near the view, and let go of the rest.
+  useEffect(() => {
+    const root = scroller.current;
+    if (!root || !sizes) return;
+    const observer = new IntersectionObserver(
+      (entries) =>
+        setNear((before) => {
+          const next = new Set(before);
+          for (const e of entries) {
+            const n = Number((e.target as HTMLElement).dataset.page);
+            if (e.isIntersecting) next.add(n);
+            else next.delete(n);
+          }
+          return next;
+        }),
+      { root, rootMargin: "150% 0px" }
+    );
+    pageEls.current.forEach((el) => el && observer.observe(el));
+    return () => observer.disconnect();
+  }, [sizes]);
+
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el || !sizes) return;
+    const top = el.scrollTop;
+    let page = 1;
+    for (let n = 1; n <= pages; n++) {
+      if (topOf(n) <= top + 1) page = n;
+      else break;
+    }
+    const pageEl = pageEls.current[page - 1];
+    const fraction = pageEl ? Math.min(1, Math.max(0, (top - pageEl.offsetTop) / (pageEl.offsetHeight + GAP))) : 0;
+    position.current = { page, fraction };
+    // The slide shown is the one across the middle of the view (so the last one counts once you reach the end).
+    const middle = top + el.clientHeight / 2;
+    let shown = 1;
+    for (let n = 1; n <= pages; n++) if (topOf(n) <= middle) shown = n;
+    const max = el.scrollHeight - el.clientHeight;
+    setCurrent(shown);
+    onRead({ page: shown, progress: max > 0 ? top / max : 1 });
+    if (resumed && Math.abs(page - resumed) > 1) setResumed(null);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => savePosition(deck.id, position.current), 250);
+  };
+
+  useEffect(
+    () => () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      savePosition(deck.id, position.current);
+    },
+    [deck.id]
+  );
+
+  const go = (page: number) => {
+    const to = Math.min(pages, Math.max(1, page));
+    position.current = { page: to, fraction: 0 };
+    savePosition(deck.id, position.current);
+    scrollToPosition(position.current, true);
+  };
+
+  const startOver = () => {
+    setResumed(null);
+    go(1);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (["ArrowRight", "ArrowDown", "PageDown", " "].includes(e.key)) go(page + 1);
-      else if (["ArrowLeft", "ArrowUp", "PageUp"].includes(e.key)) go(page - 1);
-      else if (e.key === "Home") go(1);
+      if (["ArrowRight", "PageDown"].includes(e.key)) go(current + 1);
+      else if (["ArrowLeft", "PageUp"].includes(e.key)) go(current - 1);
+      else if (e.key === "Home") startOver();
       else if (e.key === "End") go(pages);
       else if (e.key === "f") toggleFullscreen();
       else return;
@@ -161,87 +294,113 @@ function Viewer({ doc, deck, page, go }: { doc: PDFDocumentProxy; deck: SlideDec
   });
 
   useEffect(() => {
-    const onChange = () => setFullscreen(document.fullscreenElement === frame.current);
+    const onChange = () => setFullscreen(document.fullscreenElement === scroller.current?.parentElement);
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
 
   function toggleFullscreen() {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else frame.current?.requestFullscreen?.().catch(() => {});
+    else scroller.current?.parentElement?.requestFullscreen?.().catch(() => {});
   }
 
-  // Swipe left or right on a phone.
-  const touchX = useRef<number | null>(null);
+  useEffect(() => {
+    if (!resumed) return;
+    const timer = setTimeout(() => setResumed(null), 8000);
+    return () => clearTimeout(timer);
+  }, [resumed]);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div
-        ref={frame}
-        className={`relative group select-none ${fullscreen ? "bg-black flex items-center justify-center" : ""}`}
-        onTouchStart={(e) => (touchX.current = e.touches[0].clientX)}
-        onTouchEnd={(e) => {
-          if (touchX.current == null) return;
-          const dx = e.changedTouches[0].clientX - touchX.current;
-          touchX.current = null;
-          if (Math.abs(dx) > 50) go(dx < 0 ? page + 1 : page - 1);
-        }}
-      >
-        <PageCanvas doc={doc} page={page} fullscreen={fullscreen} />
-
-        <button
-          onClick={() => go(page - 1)}
-          disabled={page <= 1}
-          aria-label="Previous slide"
-          className="absolute left-2 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/45 text-white flex items-center justify-center backdrop-blur transition opacity-0 group-hover:opacity-100 focus:opacity-100 disabled:!opacity-0"
-        >
-          <ChevronLeft className="w-6 h-6" />
-        </button>
-        <button
-          onClick={() => go(page + 1)}
-          disabled={page >= pages}
-          aria-label="Next slide"
-          className="absolute right-2 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-black/45 text-white flex items-center justify-center backdrop-blur transition opacity-0 group-hover:opacity-100 focus:opacity-100 disabled:!opacity-0"
-        >
-          <ChevronRight className="w-6 h-6" />
-        </button>
-        <button
-          onClick={toggleFullscreen}
-          aria-label={fullscreen ? "Exit full screen" : "Full screen"}
-          className="absolute right-2 top-2 w-10 h-10 rounded-full bg-black/45 text-white flex items-center justify-center backdrop-blur transition opacity-0 group-hover:opacity-100 focus:opacity-100"
-        >
-          {fullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
-        </button>
-        {fullscreen && (
-          <span className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-sm font-semibold text-white tabular-nums">
-            {page} / {pages}
-          </span>
-        )}
-      </div>
-
+    <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <button onClick={() => go(page - 1)} disabled={page <= 1} className="btn-secondary px-3">
-          <ChevronLeft className="w-4 h-4" /> <span className="hidden sm:inline">Previous</span>
+        <button onClick={startOver} disabled={current <= 1 && position.current.fraction === 0} className="btn-secondary px-3" title="Back to the first slide (Home)">
+          <RotateCcw className="w-4 h-4" /> <span className="hidden sm:inline">Start over</span>
         </button>
-        <label className="flex-1 flex items-center justify-center gap-2 text-sm text-muted">
-          Slide
+        <div className="flex-1 flex items-center justify-center gap-2 text-sm text-muted">
+          <button onClick={() => go(current - 1)} disabled={current <= 1} className="icon-btn" aria-label="Previous slide">
+            <ChevronLeft className="w-5 h-5" />
+          </button>
           <input
             type="number"
             min={1}
             max={pages}
-            value={page}
-            onChange={(e) => go(Number(e.target.value))}
+            value={current}
+            onChange={(e) => e.target.value && go(Number(e.target.value))}
             className="input w-20 py-1.5 text-center tabular-nums"
             aria-label="Slide number"
           />
-          of {pages}
-        </label>
-        <button onClick={() => go(page + 1)} disabled={page >= pages} className="btn-secondary px-3">
-          <span className="hidden sm:inline">Next</span> <ChevronRight className="w-4 h-4" />
+          <span className="hidden sm:inline">of {pages}</span>
+          <button onClick={() => go(current + 1)} disabled={current >= pages} className="icon-btn" aria-label="Next slide">
+            <ChevronRight className="w-5 h-5" />
+          </button>
+        </div>
+        <button onClick={toggleFullscreen} className="icon-btn" aria-label="Full screen" title="Full screen (F)">
+          <Maximize2 className="w-5 h-5" />
         </button>
       </div>
 
-      <Thumbnails doc={doc} page={page} go={go} />
+      <div className={`relative ${fullscreen ? "bg-black" : ""}`}>
+        <div
+          ref={scroller}
+          onScroll={onScroll}
+          tabIndex={0}
+          className={`overflow-y-auto overscroll-contain outline-none rounded-2xl ${
+            fullscreen ? "h-screen rounded-none" : "h-[calc(100dvh-15rem)] min-h-80 bg-surface-2/60"
+          }`}
+        >
+          <div className="relative flex flex-col items-center" style={{ gap: GAP, paddingBottom: fullscreen ? 0 : GAP }}>
+            {Array.from({ length: pages }, (_, i) => {
+              const size = sizes?.[i];
+              const width = widthOf(i);
+              return (
+                <div
+                  key={i}
+                  ref={(el) => {
+                    pageEls.current[i] = el;
+                  }}
+                  data-page={i + 1}
+                  className={`relative flex-shrink-0 bg-white ${fullscreen ? "" : "rounded-xl shadow-md ring-1 ring-stroke/60"} overflow-hidden`}
+                  style={size ? { width, height: (width * size.height) / size.width } : { width: "100%", aspectRatio: "16 / 9" }}
+                >
+                  {size && near.has(i + 1) && <PageCanvas doc={doc} page={i + 1} width={width} />}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <AnimatePresence>
+          {resumed && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-3 rounded-full bg-black/75 pl-4 pr-1.5 py-1.5 text-sm text-white shadow-lg backdrop-blur"
+            >
+              <BookOpen className="w-4 h-4 flex-shrink-0" />
+              <span className="whitespace-nowrap">Picked up at slide {current}</span>
+              <button onClick={startOver} className="rounded-full bg-white/15 hover:bg-white/25 px-3 py-1 font-semibold whitespace-nowrap">
+                Start from the beginning
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {fullscreen && (
+          <>
+            <button
+              onClick={toggleFullscreen}
+              aria-label="Exit full screen"
+              className="absolute right-3 top-3 w-10 h-10 rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur"
+            >
+              <Minimize2 className="w-5 h-5" />
+            </button>
+            <span className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-sm font-semibold text-white tabular-nums">
+              {current} / {pages}
+            </span>
+          </>
+        )}
+      </div>
 
       <div className="flex justify-center">
         <DownloadButton deck={deck} subtle />
@@ -250,116 +409,13 @@ function Viewer({ doc, deck, page, go }: { doc: PDFDocumentProxy; deck: SlideDec
   );
 }
 
-/** One page, drawn to fit the width (and, in full screen, the screen), sharp on high-density displays. */
-function PageCanvas({ doc, page, fullscreen }: { doc: PDFDocumentProxy; page: number; fullscreen: boolean }) {
-  const box = useRef<HTMLDivElement>(null);
+/** One slide drawn at its box's width, sharp on high-density screens; its pixels go when it scrolls far away. */
+function PageCanvas({ doc, page, width }: { doc: PDFDocumentProxy; page: number; width: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
   const [drawn, setDrawn] = useState(false);
 
   useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const measure = () => setSize({ width: el.clientWidth, height: window.innerHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [fullscreen]);
-
-  useEffect(() => {
-    if (!size.width || !canvas.current) return;
-    let task: RenderTask | null = null;
-    let live = true;
-    (async () => {
-      const pdfPage = await doc.getPage(page);
-      if (!live || !canvas.current) return;
-      const base = pdfPage.getViewport({ scale: 1 });
-      // Fit the width; leave room for the header and controls (or the whole screen in full screen).
-      const maxHeight = fullscreen ? size.height : Math.max(240, size.height - 260);
-      const scale = Math.min(size.width / base.width, maxHeight / base.height);
-      const viewport = pdfPage.getViewport({ scale });
-      const ratio = window.devicePixelRatio || 1;
-      const el = canvas.current;
-      el.width = Math.floor(viewport.width * ratio);
-      el.height = Math.floor(viewport.height * ratio);
-      el.style.width = `${Math.floor(viewport.width)}px`;
-      el.style.height = `${Math.floor(viewport.height)}px`;
-      task = pdfPage.render({ canvas: el, viewport, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined });
-      await task.promise;
-      if (live) setDrawn(true);
-    })().catch(() => {
-      // A render cancelled by turning the page; the next one takes over.
-    });
-    return () => {
-      live = false;
-      task?.cancel();
-    };
-  }, [doc, page, size, fullscreen]);
-
-  return (
-    <div ref={box} className={`w-full flex justify-center ${fullscreen ? "h-full items-center" : ""}`}>
-      <canvas
-        ref={canvas}
-        className={`bg-white ${fullscreen ? "" : "rounded-xl shadow-lg ring-1 ring-stroke/60"} ${drawn ? "" : "opacity-0"}`}
-      />
-    </div>
-  );
-}
-
-/** A strip of small slides to jump between; each is drawn once it scrolls into view. */
-function Thumbnails({ doc, page, go }: { doc: PDFDocumentProxy; page: number; go: (page: number) => void }) {
-  const strip = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const current = strip.current?.querySelector<HTMLElement>(`[data-page="${page}"]`);
-    current?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
-  }, [page]);
-
-  return (
-    <div ref={strip} className="-mx-4 px-4 flex gap-3 overflow-x-auto pb-2 snap-x">
-      {Array.from({ length: doc.numPages }, (_, i) => i + 1).map((n) => (
-        <button
-          key={n}
-          data-page={n}
-          onClick={() => go(n)}
-          className={`snap-center flex-shrink-0 flex flex-col items-center gap-1 rounded-lg p-1 transition ${
-            n === page ? "bg-brand-soft ring-2 ring-brand" : "hover:bg-surface-2"
-          }`}
-          aria-label={`Slide ${n}`}
-          aria-current={n === page ? "true" : undefined}
-        >
-          <Thumbnail doc={doc} page={n} root={strip} />
-          <span className={`text-xs tabular-nums ${n === page ? "font-bold text-brand" : "text-muted"}`}>{n}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-const ThumbWidth = 128;
-
-function Thumbnail({ doc, page, root }: { doc: PDFDocumentProxy; page: number; root: React.RefObject<HTMLDivElement | null> }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el || visible) return;
-    const observer = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setVisible(true), {
-      root: root.current,
-      rootMargin: "0px 400px",
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [root, visible]);
-
-  useEffect(() => {
-    if (!visible) return;
+    if (!width || !canvas.current) return;
     let task: RenderTask | null = null;
     let live = true;
     (async () => {
@@ -367,21 +423,34 @@ function Thumbnail({ doc, page, root }: { doc: PDFDocumentProxy; page: number; r
       if (!live || !canvas.current) return;
       const base = pdfPage.getViewport({ scale: 1 });
       const ratio = window.devicePixelRatio || 1;
-      const viewport = pdfPage.getViewport({ scale: (ThumbWidth / base.width) * ratio });
+      const viewport = pdfPage.getViewport({ scale: (width / base.width) * ratio });
       const el = canvas.current;
       el.width = Math.floor(viewport.width);
       el.height = Math.floor(viewport.height);
-      el.style.height = `${Math.floor(viewport.height / ratio)}px`;
       task = pdfPage.render({ canvas: el, viewport });
       await task.promise;
-    })().catch(() => {});
+      if (live) setDrawn(true);
+    })().catch(() => {
+      // Cancelled by scrolling away or resizing; the next render takes over.
+    });
     return () => {
       live = false;
       task?.cancel();
     };
-  }, [doc, page, visible]);
+  }, [doc, page, width]);
 
-  return <canvas ref={canvas} style={{ width: ThumbWidth, height: (ThumbWidth * 9) / 16 }} className="rounded bg-white ring-1 ring-stroke/60" />;
+  useEffect(
+    () => () => {
+      // Free the bitmap; a long deck would otherwise hold every slide in memory.
+      if (canvas.current) {
+        canvas.current.width = 0;
+        canvas.current.height = 0;
+      }
+    },
+    []
+  );
+
+  return <canvas ref={canvas} className={`absolute inset-0 w-full h-full transition-opacity ${drawn ? "opacity-100" : "opacity-0"}`} />;
 }
 
 function DownloadButton({ deck, subtle }: { deck: SlideDeck; subtle?: boolean }) {
