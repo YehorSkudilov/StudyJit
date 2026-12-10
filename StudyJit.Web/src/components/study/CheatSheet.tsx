@@ -301,20 +301,21 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                   <span className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 ${tone.icon} ${dense ? "print:hidden" : ""}`}>
                     <Icon className="w-4 h-4" />
                   </span>
-                  <span className="font-extrabold leading-tight">
+                  <span className="font-extrabold leading-tight min-w-0 [overflow-wrap:anywhere]">
                     {/* Numbered in the order shown, so a section can be found by number, on screen and on paper. */}
                     <span className="mr-1.5 tabular-nums text-muted">{i + 1}.</span>
                     {section.title}
                   </span>
                 </h2>
-                <div className={`flex flex-col gap-2 text-[0.92rem] leading-snug ${dense ? "print:gap-0.5 print:text-[7pt]" : ""}`}>
+                {/* Text with no spaces (code, URLs, long identifiers) breaks wherever it must, so nothing runs past the card. */}
+                <div className={`flex flex-col gap-2 min-w-0 text-[0.92rem] leading-snug [overflow-wrap:anywhere] ${dense ? "print:gap-0.5 print:text-[7pt]" : ""}`}>
                   {section.lines.map((line, j) =>
                     line.kind === "term" ? (
                       <div key={j} className="flex flex-col gap-0.5">
                         <span className={`self-start rounded-lg px-2 py-0.5 text-[0.8rem] font-bold ${tone.pill} ${dense ? "print:text-[7pt] print:px-1 print:py-0" : ""}`}>
                           <Inline text={line.term} tone={tone} />
                         </span>
-                        <span className="pl-1">
+                        <span className="pl-1 min-w-0">
                           <Inline text={line.meaning} tone={tone} />
                         </span>
                       </div>
@@ -327,7 +328,7 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                         >
                           {line.n}
                         </span>
-                        <span>
+                        <span className="min-w-0 flex-1">
                           <Inline text={line.text} tone={tone} />
                         </span>
                       </div>
@@ -351,7 +352,7 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                     ) : line.kind === "bullet" ? (
                       <div key={j} className="flex gap-2.5">
                         <span className={`w-1.5 h-1.5 mt-[0.45rem] rounded-full flex-shrink-0 bg-gradient-to-br ${tone.bar}`} />
-                        <span>
+                        <span className="min-w-0 flex-1">
                           <Inline text={line.text} tone={tone} />
                         </span>
                       </div>
