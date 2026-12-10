@@ -301,7 +301,11 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                   <span className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 ${tone.icon} ${dense ? "print:hidden" : ""}`}>
                     <Icon className="w-4 h-4" />
                   </span>
-                  <span className="font-extrabold leading-tight">{section.title}</span>
+                  <span className="font-extrabold leading-tight">
+                    {/* Numbered in the order shown, so a section can be found by number, on screen and on paper. */}
+                    <span className="mr-1.5 tabular-nums text-muted">{i + 1}.</span>
+                    {section.title}
+                  </span>
                 </h2>
                 <div className={`flex flex-col gap-2 text-[0.92rem] leading-snug ${dense ? "print:gap-0.5 print:text-[7pt]" : ""}`}>
                   {section.lines.map((line, j) =>
