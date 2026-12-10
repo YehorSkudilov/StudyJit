@@ -118,7 +118,13 @@ function Inline({ text, tone }: { text: string; tone: Tone }) {
             {part.slice(2, -2)}
           </mark>
         ) : part.startsWith("`") && part.endsWith("`") ? (
-          <code key={i} className="rounded-md bg-surface-2 border border-stroke px-1.5 py-0.5 font-mono text-[0.85em] text-foreground whitespace-nowrap">
+          <code
+            key={i}
+            // Short code stays on one line; longer code wraps inside the card (anywhere, as code has few spaces) rather than run off its edge.
+            className={`rounded-md bg-surface-2 border border-stroke px-1.5 py-0.5 font-mono text-[0.85em] text-foreground [box-decoration-break:clone] ${
+              part.length <= 30 ? "whitespace-nowrap" : "whitespace-pre-wrap [overflow-wrap:anywhere]"
+            }`}
+          >
             {part.slice(1, -1)}
           </code>
         ) : (
