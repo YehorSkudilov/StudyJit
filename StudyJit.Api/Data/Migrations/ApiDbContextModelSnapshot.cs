@@ -332,6 +332,19 @@ namespace StudyJit.Api.Data.Migrations
                     b.Property<bool>("CheatSheetHandwritten")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("CheatSheetOrder")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("forward");
+
+                    b.PrimitiveCollection<List<string>>("CheatSheetSections")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text[]")
+                        .HasDefaultValueSql("'{}'");
+
                     b.Property<string>("CheatSheetSize")
                         .IsRequired()
                         .ValueGeneratedOnAdd()

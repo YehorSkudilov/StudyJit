@@ -67,6 +67,10 @@ public record QuizDetail(
     /// <summary>How much room the cheat sheet has: full, letter_2, letter_1 or card.</summary>
     [property: JsonPropertyName("cheat_sheet_size")] string CheatSheetSize,
     [property: JsonPropertyName("cheat_sheet_handwritten")] bool CheatSheetHandwritten,
+    /// <summary>The order the cheat sheet's sections are shown in: forward, reverse or custom.</summary>
+    [property: JsonPropertyName("cheat_sheet_order")] string CheatSheetOrder,
+    /// <summary>For a custom order, the section titles in order.</summary>
+    [property: JsonPropertyName("cheat_sheet_sections")] List<string> CheatSheetSections,
     /// <summary>While queued or generating, the parts being written; empty for all of them.</summary>
     [property: JsonPropertyName("queued_parts")] List<string> QueuedParts);
 
@@ -90,7 +94,11 @@ public record UpdateQuizRequest(
     [property: JsonPropertyName("course_id")] int? CourseId = null,
     /// <summary>full, letter_2 (one letter page, both sides), letter_1 (one side) or card (a 3×5 index card); takes effect when the cheat sheet is next written.</summary>
     [property: JsonPropertyName("cheat_sheet_size")] string? CheatSheetSize = null,
-    [property: JsonPropertyName("cheat_sheet_handwritten")] bool? CheatSheetHandwritten = null);
+    [property: JsonPropertyName("cheat_sheet_handwritten")] bool? CheatSheetHandwritten = null,
+    /// <summary>forward (as written, e.g. lecture 1 to 9), reverse (9 to 1) or custom (cheat_sheet_sections).</summary>
+    [property: JsonPropertyName("cheat_sheet_order")] string? CheatSheetOrder = null,
+    /// <summary>For a custom order, the section titles in order.</summary>
+    [property: JsonPropertyName("cheat_sheet_sections")] List<string>? CheatSheetSections = null);
 
 public record SuccessMessageResponse(bool Success, string Message);
 
@@ -150,7 +158,7 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
             q.Statements.OrderBy(x => x.Id).Select(x => new StatementDto(x.Id, x.Statement, x.IsTrue, x.Explanation)).ToList(),
             q.ShortAnswers.OrderBy(x => x.Id).Select(x => new ShortAnswerDto(x.Id, x.Question, x.Answer, x.Alternatives, x.Explanation)).ToList(),
             q.WrittenAnswers.OrderBy(x => x.Id).Select(x => new WrittenAnswerDto(x.Id, x.Question, x.Kind, x.ModelAnswer, x.KeyPoints)).ToList(),
-            progress.Get(q.Id), await Slides(q, HttpContext.RequestAborted), q.CheatSheetSize, q.CheatSheetHandwritten,
+            progress.Get(q.Id), await Slides(q, HttpContext.RequestAborted), q.CheatSheetSize, q.CheatSheetHandwritten, q.CheatSheetOrder, q.CheatSheetSections,
             q.GenerationStatus is GenerationStatus.Queued or GenerationStatus.Pending ? q.QueuedParts : []));
     }
 
@@ -232,6 +240,15 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
         }
         if (request.CheatSheetHandwritten != null)
             quiz.CheatSheetHandwritten = request.CheatSheetHandwritten.Value;
+        if (request.CheatSheetOrder != null)
+        {
+            if (!CheatSheetOrder.All.Contains(request.CheatSheetOrder))
+                return BadRequestError("Unknown cheat sheet order.");
+            quiz.CheatSheetOrder = request.CheatSheetOrder;
+        }
+        if (request.CheatSheetSections != null)
+            quiz.CheatSheetSections = request.CheatSheetSections.Select(t => t.Trim()).Where(t => t.Length is > 0 and <= 300)
+                .Distinct().Take(200).ToList();
         if (request.LastScore != null)
             quiz.LastScore = Math.Clamp(request.LastScore.Value, 0, 999.99m);
 

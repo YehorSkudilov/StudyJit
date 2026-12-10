@@ -1,10 +1,11 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { AlertTriangle, BookA, Check, Copy, Lightbulb, ListOrdered, Loader2, Maximize2, Printer, ScrollText, Sigma, Sparkles, type LucideIcon } from "lucide-react";
+import { AlertTriangle, ArrowUpDown, BookA, Check, Copy, Lightbulb, ListOrdered, Loader2, Maximize2, Printer, ScrollText, Sigma, Sparkles, type LucideIcon } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { loadQuiz, type StudyQuiz } from "@/lib/study";
-import { cheatSheetSizes, type CheatSheetSize } from "@/lib/courses";
+import { cheatSheetSizes, setCheatSheetOrder, type CheatSheetOrder, type CheatSheetSize } from "@/lib/courses";
+import CheatSheetOrderModal, { chunksOf, orderChunks } from "./CheatSheetOrder";
 import RegenerateModal from "@/components/RegenerateModal";
 import StudyShell from "./StudyShell";
 
@@ -139,7 +140,23 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
   const [choosing, setChoosing] = useState(false);
   const [rewriting, setRewriting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const sections = useMemo(() => parse(current.cheatSheet), [current.cheatSheet]);
+  const [ordering, setOrdering] = useState(false);
+  // The sheet's Markdown with its sections in the chosen order: shown, printed and copied that way.
+  const chunks = useMemo(() => chunksOf(current.cheatSheet), [current.cheatSheet]);
+  const ordered = useMemo(
+    () => orderChunks(chunks, current.cheatSheetOrder, current.cheatSheetSections),
+    [chunks, current.cheatSheetOrder, current.cheatSheetSections]
+  );
+  const markdown = useMemo(() => ordered.map((c) => c.text).join("").trim(), [ordered]);
+  const sections = useMemo(() => parse(markdown), [markdown]);
+  const changeOrder = (order: CheatSheetOrder, titles: string[]) => {
+    const before = current;
+    setCurrent((q) => ({ ...q, cheatSheetOrder: order, cheatSheetSections: titles }));
+    setCheatSheetOrder(current.id, order, titles).catch((e) => {
+      setCurrent((q) => ({ ...q, cheatSheetOrder: before.cheatSheetOrder, cheatSheetSections: before.cheatSheetSections }));
+      setError((e as Error).message);
+    });
+  };
   const termCount = sections.reduce((n, s) => n + s.lines.filter((l) => l.kind === "term").length, 0);
   const words = useMemo(() => current.cheatSheet.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length, [current.cheatSheet]);
   const size = cheatSheetSizes.find((s) => s.size === current.cheatSheetSize) ?? cheatSheetSizes[0];
@@ -168,9 +185,13 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
             {rewriting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Maximize2 className="w-4 h-4" />}
             <span className="hidden sm:inline">{rewriting ? "Rewriting…" : "Size"}</span>
           </button>
+          <button onClick={() => setOrdering(true)} className="btn-secondary px-3 py-1.5 text-sm" title="Section order">
+            <ArrowUpDown className="w-4 h-4" />
+            <span className="hidden sm:inline">Order</span>
+          </button>
           <button
             onClick={async () => {
-              await navigator.clipboard.writeText(current.cheatSheet).catch(() => {});
+              await navigator.clipboard.writeText(markdown).catch(() => {});
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             }}
@@ -200,6 +221,13 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
           const next = await loadQuiz(current.id).catch(() => null);
           if (next) setCurrent({ ...next, cheatSheet: parts.includes("cheat_sheet") ? current.cheatSheet : next.cheatSheet });
         }}
+      />
+      <CheatSheetOrderModal
+        isOpen={ordering}
+        onClose={() => setOrdering(false)}
+        order={current.cheatSheetOrder}
+        titles={ordered.flatMap((c) => (c.title === null ? [] : [c.title]))}
+        onChange={changeOrder}
       />
       {(rewriting || error) && (
         <div

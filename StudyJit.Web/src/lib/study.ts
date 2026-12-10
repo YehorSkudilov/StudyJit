@@ -4,7 +4,7 @@
 
 import { apiFetch } from "@/lib/api";
 import { useEffect, useState } from "react";
-import type { CheatSheetSize } from "@/lib/courses";
+import type { CheatSheetOrder, CheatSheetSize } from "@/lib/courses";
 
 export interface Question {
   id: number;
@@ -81,6 +81,9 @@ export interface StudyQuiz {
   /** How much room the cheat sheet has, and whether it's copied out by hand. */
   cheatSheetSize: CheatSheetSize;
   cheatSheetHandwritten: boolean;
+  /** The order the cheat sheet's sections show in, and for "custom" their titles in order. */
+  cheatSheetOrder: CheatSheetOrder;
+  cheatSheetSections: string[];
   questions: Question[];
   terms: Term[];
   statements: Statement[];
@@ -106,6 +109,8 @@ export async function loadQuiz(id: number): Promise<StudyQuiz> {
     cheatSheet: data.cheat_sheet ?? "",
     cheatSheetSize: data.cheat_sheet_size ?? "full",
     cheatSheetHandwritten: data.cheat_sheet_handwritten ?? false,
+    cheatSheetOrder: data.cheat_sheet_order ?? "forward",
+    cheatSheetSections: data.cheat_sheet_sections ?? [],
     questions: data.questions ?? [],
     terms: data.terms ?? [],
     statements: (data.statements ?? []).map((s: { id: number; statement: string; is_true: boolean; explanation: string }) => ({

@@ -47,6 +47,8 @@ public class QuizSource
     public string? Prompt { get; init; }
     /// <summary>An exam (e.g. a midterm) covering several study sets, so its cheat sheet spans all of them.</summary>
     public bool IsExam { get; init; }
+    /// <summary>For an exam, the study sets it covers, in lecture order.</summary>
+    public List<string> SetNames { get; } = [];
     /// <summary>The parts to write (see <see cref="QuizPart"/>), in writing order; all of them unless only some are being redone.</summary>
     public string[] Parts { get; init; } = QuizPart.All;
     /// <summary>How much room the cheat sheet has (see <see cref="CheatSheetSize"/>).</summary>
@@ -431,11 +433,25 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
                 """);
         else if (source.IsExam)
             text.AppendLine("This is an exam (e.g. a midterm) covering every study set below; cover all of them.");
+        if (source.IsExam && writesSheet && source.SetNames.Count > 1)
+            text.AppendLine($"""
+                Order the cheat_sheet set by set, in this order: {string.Join("; ", source.SetNames)}. Every "## " heading starts
+                with a short label of its set and " · ", e.g. "## {ShortLabel(source.SetNames[0])} · <topic>", so the student
+                can find and reorder each set's sections; never mix two sets in one section.
+                """);
         if (writesSheet && limit is var (page, typed, handwritten))
             text.AppendLine(SheetLimit(page, source.CheatSheetHandwritten ? handwritten : typed, source.CheatSheetHandwritten, source.IsExam));
         foreach (var (name, content) in source.Texts)
             text.AppendLine().AppendLine($"--- {name} ---").AppendLine(content);
         return text.ToString();
+    }
+
+    /// <summary>A set's name cut to a heading label, e.g. "Week 3" from "Week 3: Kotlin basics".</summary>
+    static string ShortLabel(string name)
+    {
+        var cut = name.IndexOfAny([':', '-', '–', '—']);
+        var label = (cut > 0 ? name[..cut] : name).Trim();
+        return label.Length > 20 ? label[..20].Trim() : label;
     }
 
     /// <summary>

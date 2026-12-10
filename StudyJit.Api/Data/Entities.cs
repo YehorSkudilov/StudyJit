@@ -141,6 +141,19 @@ public static class CheatSheetSize
     };
 }
 
+/// <summary>
+/// The order the cheat sheet's sections are shown and printed in: as written (the order the material teaches, e.g.
+/// lecture 1 to 9), reversed (9 to 1), or the student's own (<see cref="Quiz.CheatSheetSections"/>).
+/// </summary>
+public static class CheatSheetOrder
+{
+    public const string Forward = "forward";
+    public const string Reverse = "reverse";
+    public const string Custom = "custom";
+
+    public static readonly string[] All = [Forward, Reverse, Custom];
+}
+
 public class Quiz
 {
     public int Id { get; set; }
@@ -167,6 +180,13 @@ public class Quiz
     public string CheatSheetSize { get; set; } = Data.CheatSheetSize.Full;
     /// <summary>The student copies the cheat sheet out by hand, so it has to be shorter and quick to write.</summary>
     public bool CheatSheetHandwritten { get; set; }
+    /// <summary>The order its sections are shown and printed in (see <see cref="Data.CheatSheetOrder"/>).</summary>
+    public string CheatSheetOrder { get; set; } = Data.CheatSheetOrder.Forward;
+    /// <summary>
+    /// For a custom order, the section titles in the student's order; sections not listed (e.g. new after a rewrite)
+    /// follow in their written order.
+    /// </summary>
+    public List<string> CheatSheetSections { get; set; } = [];
     /// <summary>
     /// While queued or generating, the parts to write (see <see cref="QuizPart"/>); empty for all of them. Kept so a
     /// restart picks up the same work.

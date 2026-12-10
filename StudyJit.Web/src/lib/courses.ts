@@ -187,6 +187,15 @@ export const regenerateMany = async (quizIds: number[], parts?: QuizPart[]) =>
     "Couldn't start regenerating."
   );
 
+/** The order a cheat sheet's sections show in: as written (lecture 1 to 9), reversed (9 to 1), or the student's own. */
+export type CheatSheetOrder = "forward" | "reverse" | "custom";
+
+export const setCheatSheetOrder = async (quizId: number, order: CheatSheetOrder, sections: string[]) =>
+  json(
+    await send("/api/items/quizzes/update", "PATCH", { id: quizId, cheat_sheet_order: order, cheat_sheet_sections: sections }),
+    "Couldn't save the order."
+  );
+
 /** Sets how much room a quiz's cheat sheet has; it takes effect when the cheat sheet is next written. */
 export const setCheatSheetFormat = async (quizId: number, format: { size: CheatSheetSize; handwritten: boolean }) =>
   json(

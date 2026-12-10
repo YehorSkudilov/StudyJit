@@ -33,6 +33,9 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
     }
 
     /// <summary>Writes the quiz's <paramref name="parts"/> (see <see cref="QuizPart"/>), or all of them when null.</summary>
+    static string NaturalKey(string name) =>
+        System.Text.RegularExpressions.Regex.Replace(name, @"\d+", m => m.Value.PadLeft(10, '0'));
+
     public async Task GenerateAsync(int quizId, string[]? parts, CancellationToken ct)
     {
         var writing = QuizPart.Normalize(parts) ?? QuizPart.All;
@@ -55,6 +58,9 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
             var sources = quiz.Kind == QuizKind.Exam && quiz.SourceQuizIds.Count > 0
                 ? await db.Quizzes.AsNoTracking().Where(q => quiz.SourceQuizIds.Contains(q.Id) && q.UserId == quiz.UserId).ToListAsync(ct)
                 : [];
+            // In lecture order (Week 2 before Week 10), which the exam's cheat sheet follows.
+            sources = sources.OrderBy(q => NaturalKey(q.Name), StringComparer.OrdinalIgnoreCase).ToList();
+            source.SetNames.AddRange(sources.Select(q => q.Name));
             var files = await FilesOfAsync(db, quiz, sources, ct);
             foreach (var set in sources.Where(s => !string.IsNullOrWhiteSpace(s.Summary)))
                 source.Texts.Add(($"Study guide: {set.Name}", set.Summary!));
