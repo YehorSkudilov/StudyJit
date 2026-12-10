@@ -17,6 +17,8 @@ export interface GenerationProgressInfo {
   terms: number;
   cheat_sheet_words: number;
   started_at: string;
+  /** The parts being written: all of them, or the ones a partial regeneration asked for. */
+  parts?: string[];
 }
 
 interface Step {
@@ -40,7 +42,14 @@ const steps: Step[] = [
   { stage: "saving", label: "Saving" },
 ];
 
-const visibleSteps = (p: GenerationProgressInfo) => steps.filter((s) => p.files_total > 0 || (s.stage !== "reading" && s.stage !== "indexing"));
+const fixedStages = ["reading", "indexing", "thinking", "saving"];
+
+const visibleSteps = (p: GenerationProgressInfo) =>
+  steps.filter(
+    (s) =>
+      (p.files_total > 0 || (s.stage !== "reading" && s.stage !== "indexing")) &&
+      (fixedStages.includes(s.stage) || !p.parts || p.parts.includes(s.stage))
+  );
 
 const labelOf = (p: GenerationProgressInfo) => {
   const step = steps.find((s) => s.stage === p.stage);

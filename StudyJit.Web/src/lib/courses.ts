@@ -154,9 +154,45 @@ export const parseCourses = async (text: string) =>
 export const deleteQuizzes = async (ids: number[]) =>
   json(await send("/api/items/quizzes/delete", "POST", { ids }), "Couldn't delete it.");
 
-/** Queues several study sets (or exams) to be generated again, as one request. */
-export const regenerateMany = async (quizIds: number[]) =>
-  json<{ queued: number }>(await send("/api/ai/regenerate", "POST", { quiz_ids: quizIds }), "Couldn't start regenerating.");
+/** The parts one generation writes, in the order the AI writes them; a regeneration can redo just some of them. */
+export type QuizPart = "questions" | "true_false" | "short_answers" | "written_answers" | "summary" | "terms" | "cheat_sheet";
+
+export const quizParts: { part: QuizPart; label: string; feeds: string }[] = [
+  { part: "questions", label: "Multiple-choice questions", feeds: "Learn, Practice, Test" },
+  { part: "true_false", label: "True-or-false statements", feeds: "True or false" },
+  { part: "short_answers", label: "Short answers", feeds: "Write" },
+  { part: "written_answers", label: "Exam questions", feeds: "Written answers" },
+  { part: "summary", label: "Study guide", feeds: "Study guide" },
+  { part: "terms", label: "Key terms", feeds: "Flashcards, Match" },
+  { part: "cheat_sheet", label: "Cheat sheet", feeds: "Cheat sheet" },
+];
+
+/** How much room the cheat sheet has: everything, or what fits on the paper the student may bring into the exam. */
+export type CheatSheetSize = "full" | "letter_2" | "letter_1" | "card";
+
+export const cheatSheetSizes: { size: CheatSheetSize; label: string; detail: string }[] = [
+  { size: "full", label: "Full", detail: "Covers everything, however long it takes" },
+  { size: "letter_2", label: "Letter, both sides", detail: "One 8.5×11 page, front and back" },
+  { size: "letter_1", label: "Letter, one side", detail: "One side of an 8.5×11 page" },
+  { size: "card", label: "Index card", detail: "Both sides of a 3×5 card" },
+];
+
+/**
+ * Queues several study sets (or exams) to be generated again, as one request; parts limits it to those (e.g. just the
+ * cheat sheet), leaving everything else as it is.
+ */
+export const regenerateMany = async (quizIds: number[], parts?: QuizPart[]) =>
+  json<{ queued: number }>(
+    await send("/api/ai/regenerate", "POST", { quiz_ids: quizIds, ...(parts && parts.length < quizParts.length ? { parts } : {}) }),
+    "Couldn't start regenerating."
+  );
+
+/** Sets how much room a quiz's cheat sheet has; it takes effect when the cheat sheet is next written. */
+export const setCheatSheetFormat = async (quizId: number, format: { size: CheatSheetSize; handwritten: boolean }) =>
+  json(
+    await send("/api/items/quizzes/update", "PATCH", { id: quizId, cheat_sheet_size: format.size, cheat_sheet_handwritten: format.handwritten }),
+    "Couldn't save the cheat sheet size."
+  );
 
 /** Queues a study set or exam to be generated again. */
 export async function regenerate(quizId: number) {

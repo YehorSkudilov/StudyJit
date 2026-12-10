@@ -8,6 +8,7 @@ import { AlertTriangle, Check, ChevronLeft, ClipboardCheck, FileText, Folder, Lo
 import AlertPopup from "@/components/AlertPopup";
 import ScoreRing from "@/components/ui/ScoreRing";
 import GenerationProgress, { type GenerationProgressInfo } from "@/components/GenerationProgress";
+import RegenerateModal from "@/components/RegenerateModal";
 import { loadQuiz, type StudyQuiz } from "@/lib/study";
 import { modes, studyHref } from "@/lib/modes";
 import {
@@ -18,6 +19,7 @@ import {
   deleteQuizzes,
   getCourse,
   listFolders,
+  quizParts,
   regenerate,
   type Course,
   type CourseFile,
@@ -38,6 +40,8 @@ interface Detail {
   kind: "set" | "exam";
   sourceIds: number[];
   progress: GenerationProgressInfo | null;
+  /** While queued or generating, the parts being rewritten; empty for everything. */
+  queuedParts: string[];
 }
 
 /**
@@ -56,6 +60,7 @@ export default function QuizDetailsPage() {
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [choosing, setChoosing] = useState(false);
 
   const generating = detail?.status === "queued" || detail?.status === "pending";
 
@@ -74,6 +79,7 @@ export default function QuizDetailsPage() {
       folderId: data.folder_id ?? null,
       kind: data.kind ?? "set",
       sourceIds: data.source_ids ?? [],
+      queuedParts: data.queued_parts ?? [],
     };
     setDetail(d);
     setQuiz(await loadQuiz(id));
@@ -165,7 +171,14 @@ export default function QuizDetailsPage() {
           {generating && (
             <div className="relative mt-6">
               <p className="text-sm font-semibold mb-3">
-                {hasQuestions ? "Updating with the latest files…" : "The AI is building this set…"}
+                {!hasQuestions
+                  ? "The AI is building this set…"
+                  : detail && detail.queuedParts.length > 0
+                  ? `Rewriting ${quizParts
+                      .filter((p) => detail.queuedParts.includes(p.part))
+                      .map((p) => p.label.toLowerCase())
+                      .join(", ")}…`
+                  : "Updating with the latest files…"}
               </p>
               <GenerationProgress progress={detail?.progress} status={detail?.status} queueNumber={detail?.queueNumber} />
             </div>
@@ -274,9 +287,10 @@ export default function QuizDetailsPage() {
                 ? "It's rebuilt whenever a study set it covers changes. The AI decides how many questions it needs to cover them fully."
                 : "It's rebuilt whenever the folder's files change. The AI writes as many questions as the material needs, and each session draws a different mix."}
             </p>
-            <button onClick={regenerateNow} disabled={generating || busy} className="btn-secondary w-full mt-5">
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Regenerate now
+            <button onClick={() => setChoosing(true)} disabled={generating || busy || !quiz} className="btn-secondary w-full mt-5">
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Regenerate…
             </button>
+            <p className="text-xs text-muted mt-2">Rewrite everything, or just some parts like the cheat sheet, and set how big the cheat sheet may be.</p>
             {detail?.kind === "exam" && (
               <button onClick={() => setConfirmDelete(true)} className="btn-ghost w-full mt-2 text-red-500 hover:text-red-500 hover:bg-red-500/10">
                 <Trash2 className="w-4 h-4" /> Delete exam
@@ -285,6 +299,20 @@ export default function QuizDetailsPage() {
           </div>
         </div>
       </div>
+
+      {quizId && quiz && (
+        <RegenerateModal
+          isOpen={choosing}
+          onClose={() => setChoosing(false)}
+          quizIds={[quizId]}
+          isExam={detail?.kind === "exam"}
+          format={{ size: quiz.cheatSheetSize, handwritten: quiz.cheatSheetHandwritten }}
+          onDone={() => {
+            setChoosing(false);
+            refresh(quizId).catch(() => {});
+          }}
+        />
+      )}
 
       {confirmDelete && (
         <AlertPopup

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json.Serialization;
+using StudyJit.Api.Data;
 
 namespace StudyJit.Api.Quizzes;
 
@@ -19,7 +20,9 @@ public record GenerationProgressDto(
     [property: JsonPropertyName("written_answers")] int WrittenAnswers,
     int Terms,
     [property: JsonPropertyName("cheat_sheet_words")] int CheatSheetWords,
-    [property: JsonPropertyName("started_at")] DateTimeOffset StartedAt);
+    [property: JsonPropertyName("started_at")] DateTimeOffset StartedAt,
+    /// <summary>The parts being written, in order: all of them, or the ones a partial regeneration asked for.</summary>
+    string[] Parts);
 
 /// <summary>Live progress of the generations running now, kept in memory (it only matters while one runs).</summary>
 public class GenerationProgress(TimeProvider clock)
@@ -39,7 +42,8 @@ public class GenerationProgress(TimeProvider clock)
     public GenerationProgressDto? Get(int quizId) =>
         _running.TryGetValue(quizId, out var p) ? p with { Percent = Math.Max(p.Percent, Percent(p)) } : null;
 
-    public void Start(int quizId) => _running[quizId] = new("reading", 1, 0, 0, 0, 0, 0, 0, 0, 0, clock.GetUtcNow());
+    public void Start(int quizId, string[]? parts = null) =>
+        _running[quizId] = new("reading", 1, 0, 0, 0, 0, 0, 0, 0, 0, clock.GetUtcNow(), parts ?? QuizPart.All);
 
     public void Finish(int quizId) => _running.TryRemove(quizId, out _);
 
@@ -54,14 +58,16 @@ public class GenerationProgress(TimeProvider clock)
 
     int Percent(GenerationProgressDto p)
     {
-        var part = Array.FindIndex(Parts, x => x.Stage == p.Stage);
+        // Only the parts being written share the bar.
+        var parts = Parts.Where(x => p.Parts.Contains(x.Stage)).ToArray();
+        var part = Array.FindIndex(parts, x => x.Stage == p.Stage);
         if (part >= 0)
         {
-            var done = Parts.Take(part).Sum(x => x.Weight);
-            var (_, weight, typical) = Parts[part];
+            var done = parts.Take(part).Sum(x => x.Weight);
+            var (_, weight, typical) = parts[part];
             // Nobody knows how much the AI will write, so the current part creeps towards full as it grows.
             var fraction = 1 - Math.Exp(-SizeOf(p, p.Stage) / typical);
-            var total = Parts.Sum(x => x.Weight);
+            var total = parts.Sum(x => x.Weight);
             return WritingStart + (int)((done + weight * fraction) / total * (WritingEnd - WritingStart));
         }
         return p.Stage switch

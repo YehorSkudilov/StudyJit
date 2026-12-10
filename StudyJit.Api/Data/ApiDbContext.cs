@@ -81,6 +81,8 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
             e.Property(q => q.GenerationStatus).HasMaxLength(20);
             e.Property(q => q.Kind).HasMaxLength(10).HasDefaultValue(QuizKind.Set);
             e.Property(q => q.SourceQuizIds).HasDefaultValueSql("'{}'");
+            e.Property(q => q.QueuedParts).HasDefaultValueSql("'{}'");
+            e.Property(q => q.CheatSheetSize).HasMaxLength(10).HasDefaultValue(CheatSheetSize.Full);
             e.Property(q => q.LastScore).HasPrecision(5, 2);
             e.HasIndex(q => new { q.UserId, q.FolderId });
             e.HasIndex(q => q.GenerationStatus);

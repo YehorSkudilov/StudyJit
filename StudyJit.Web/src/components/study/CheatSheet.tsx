@@ -1,9 +1,11 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { AlertTriangle, BookA, Check, Copy, Lightbulb, ListOrdered, Printer, ScrollText, Sigma, Sparkles, type LucideIcon } from "lucide-react";
-import { Fragment, useMemo, useState } from "react";
-import type { StudyQuiz } from "@/lib/study";
+import { AlertTriangle, BookA, Check, Copy, Lightbulb, ListOrdered, Loader2, Maximize2, Printer, ScrollText, Sigma, Sparkles, type LucideIcon } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { loadQuiz, type StudyQuiz } from "@/lib/study";
+import { cheatSheetSizes, type CheatSheetSize } from "@/lib/courses";
+import RegenerateModal from "@/components/RegenerateModal";
 import StudyShell from "./StudyShell";
 
 /** Each section's colours, cycled; a "mistakes" section always gets the warning one. */
@@ -126,22 +128,49 @@ function Inline({ text, tone }: { text: string; tone: Tone }) {
   );
 }
 
-/** The set's one-page cheat sheet: colour-coded section cards to skim, copy or print. */
+/** The page size to print a size-limited sheet on, so what fits on screen fits on the paper. */
+const printPage: Record<CheatSheetSize, string | null> = { full: null, letter_2: "letter", letter_1: "letter", card: "5in 3in" };
+
+/** The set's cheat sheet: colour-coded section cards to skim, copy or print, sized to the paper the student may bring. */
 export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => void }) {
   const [copied, setCopied] = useState(false);
-  const sections = useMemo(() => parse(quiz.cheatSheet), [quiz.cheatSheet]);
+  // The sheet as last loaded: rewriting it (e.g. at a new size) replaces it here once the AI is done.
+  const [current, setCurrent] = useState(quiz);
+  const [choosing, setChoosing] = useState(false);
+  const [rewriting, setRewriting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const sections = useMemo(() => parse(current.cheatSheet), [current.cheatSheet]);
   const termCount = sections.reduce((n, s) => n + s.lines.filter((l) => l.kind === "term").length, 0);
+  const words = useMemo(() => current.cheatSheet.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length, [current.cheatSheet]);
+  const size = cheatSheetSizes.find((s) => s.size === current.cheatSheetSize) ?? cheatSheetSizes[0];
+  const dense = current.cheatSheetSize !== "full";
+
+  useEffect(() => {
+    if (!rewriting) return;
+    const timer = setInterval(async () => {
+      const next = await loadQuiz(current.id).catch(() => null);
+      if (!next || next.status === "queued" || next.status === "pending") return;
+      setRewriting(false);
+      if (next.status === "failed") setError("Rewriting the cheat sheet failed; the old one is still here. Try again in a moment.");
+      setCurrent(next);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [rewriting, current.id]);
 
   return (
     <StudyShell
       mode="Cheat sheet"
-      title={quiz.name}
+      title={current.name}
       onExit={onExit}
       right={
         <>
+          <button onClick={() => setChoosing(true)} className="btn-secondary px-3 py-1.5 text-sm" disabled={rewriting} title="Size and rewrite">
+            {rewriting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Maximize2 className="w-4 h-4" />}
+            <span className="hidden sm:inline">{rewriting ? "Rewriting…" : "Size"}</span>
+          </button>
           <button
             onClick={async () => {
-              await navigator.clipboard.writeText(quiz.cheatSheet).catch(() => {});
+              await navigator.clipboard.writeText(current.cheatSheet).catch(() => {});
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             }}
@@ -156,11 +185,42 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
         </>
       }
     >
+      {printPage[current.cheatSheetSize] && <style>{`@page { size: ${printPage[current.cheatSheetSize]}; margin: 0.35in; }`}</style>}
+      <RegenerateModal
+        isOpen={choosing}
+        onClose={() => setChoosing(false)}
+        quizIds={[current.id]}
+        initialParts={["cheat_sheet"]}
+        format={{ size: current.cheatSheetSize, handwritten: current.cheatSheetHandwritten }}
+        onDone={async (parts) => {
+          setChoosing(false);
+          setError(null);
+          setRewriting(true);
+          // The new size shows straight away; the sheet itself follows when it's written.
+          const next = await loadQuiz(current.id).catch(() => null);
+          if (next) setCurrent({ ...next, cheatSheet: parts.includes("cheat_sheet") ? current.cheatSheet : next.cheatSheet });
+        }}
+      />
+      {(rewriting || error) && (
+        <div
+          className={`print:hidden mb-5 flex items-center gap-3 rounded-2xl border px-5 py-3 text-sm ${
+            error ? "border-red-500/40 text-red-600 dark:text-red-400" : "border-brand/30 bg-brand-soft"
+          }`}
+        >
+          {error ? <AlertTriangle className="w-4 h-4 flex-shrink-0" /> : <Loader2 className="w-4 h-4 animate-spin text-brand flex-shrink-0" />}
+          <span className="flex-1">
+            {error ?? `Rewriting it to fit ${size.label.toLowerCase()}${current.cheatSheetHandwritten ? ", written by hand" : ""}. It appears here when it's done; you can leave this page.`}
+          </span>
+        </div>
+      )}
+
       {/* Title strip */}
       <motion.header
         initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
-        className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 p-6 sm:p-8 text-white shadow-xl mb-6 print:shadow-none print:rounded-none print:p-0 print:mb-4 print:bg-none print:text-black"
+        className={`relative overflow-hidden rounded-3xl bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 p-6 sm:p-8 text-white shadow-xl mb-6 print:shadow-none print:rounded-none print:p-0 print:mb-4 print:bg-none print:text-black ${
+          dense ? "print:hidden" : ""
+        }`}
       >
         <div className="absolute -right-10 -top-10 h-48 w-48 rounded-full bg-white/15 print:hidden" />
         <div className="absolute right-24 -bottom-16 h-32 w-32 rounded-full bg-white/10 print:hidden" />
@@ -170,17 +230,26 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
           </span>
           <div className="min-w-0">
             <p className="text-xs font-extrabold uppercase tracking-[0.2em] text-white/80 print:text-black/60">Cheat sheet</p>
-            <h1 className="text-2xl sm:text-3xl font-extrabold truncate">{quiz.name}</h1>
+            <h1 className="text-2xl sm:text-3xl font-extrabold truncate">{current.name}</h1>
             <p className="text-sm text-white/85 print:text-black/60">
               {sections.length} section{sections.length === 1 ? "" : "s"}
               {termCount > 0 && ` · ${termCount} definitions`}
+              {` · ~${words} words`}
+              <span className="print:hidden">
+                {` · ${dense ? size.label : "Full length"}${dense && current.cheatSheetHandwritten ? ", by hand" : ""}`}
+              </span>
             </p>
           </div>
         </div>
       </motion.header>
 
       {/* Section cards, flowing in columns */}
-      <div className="columns-1 md:columns-2 xl:columns-3 gap-5 print:columns-2 print:gap-4">
+      {/* Size-limited sheets print dense: more columns, small type, thin cards, to use the paper the student may bring. */}
+      <div
+        className={`columns-1 md:columns-2 xl:columns-3 gap-5 ${
+          dense ? `${current.cheatSheetSize === "card" ? "print:columns-2" : "print:columns-3"} print:gap-2 print:text-[7pt] print:leading-tight` : "print:columns-2 print:gap-4"
+        }`}
+      >
         {sections.map((section, i) => {
           const Icon = iconFor(section.title, section.lines);
           const tone = Icon === AlertTriangle ? warning : palette[i % palette.length];
@@ -190,21 +259,21 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.05 + i * 0.06, duration: 0.4 }}
-              className="card relative overflow-hidden mb-5 break-inside-avoid print:mb-3 print:shadow-none"
+              className={`card relative overflow-hidden mb-5 break-inside-avoid print:shadow-none ${dense ? "print:mb-1.5 print:rounded-md" : "print:mb-3"}`}
             >
-              <div className={`h-1.5 bg-gradient-to-r ${tone.bar}`} />
-              <div className="p-5 print:p-3">
-                <h2 className="flex items-center gap-2.5 mb-3">
-                  <span className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 ${tone.icon}`}>
+              <div className={`h-1.5 bg-gradient-to-r ${tone.bar} ${dense ? "print:h-0.5" : ""}`} />
+              <div className={`p-5 ${dense ? "print:p-1.5" : "print:p-3"}`}>
+                <h2 className={`flex items-center gap-2.5 mb-3 ${dense ? "print:mb-1 print:gap-1" : ""}`}>
+                  <span className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 ${tone.icon} ${dense ? "print:hidden" : ""}`}>
                     <Icon className="w-4 h-4" />
                   </span>
                   <span className="font-extrabold leading-tight">{section.title}</span>
                 </h2>
-                <div className="flex flex-col gap-2 text-[0.92rem] leading-snug">
+                <div className={`flex flex-col gap-2 text-[0.92rem] leading-snug ${dense ? "print:gap-0.5 print:text-[7pt]" : ""}`}>
                   {section.lines.map((line, j) =>
                     line.kind === "term" ? (
                       <div key={j} className="flex flex-col gap-0.5">
-                        <span className={`self-start rounded-lg px-2 py-0.5 text-[0.8rem] font-bold ${tone.pill}`}>
+                        <span className={`self-start rounded-lg px-2 py-0.5 text-[0.8rem] font-bold ${tone.pill} ${dense ? "print:text-[7pt] print:px-1 print:py-0" : ""}`}>
                           <Inline text={line.term} tone={tone} />
                         </span>
                         <span className="pl-1">
@@ -213,7 +282,11 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                       </div>
                     ) : line.kind === "step" ? (
                       <div key={j} className="flex gap-2.5">
-                        <span className={`w-5 h-5 mt-0.5 rounded-full text-[0.7rem] font-extrabold flex items-center justify-center flex-shrink-0 ${tone.icon}`}>
+                        <span
+                          className={`w-5 h-5 mt-0.5 rounded-full text-[0.7rem] font-extrabold flex items-center justify-center flex-shrink-0 ${tone.icon} ${
+                            dense ? "print:w-3 print:h-3 print:mt-0 print:text-[6pt]" : ""
+                          }`}
+                        >
                           {line.n}
                         </span>
                         <span>
@@ -224,12 +297,16 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                       <div key={j} className="rounded-xl bg-surface-2 border border-stroke overflow-hidden">
                         {/* The language sits in its own strip, so it never covers the code. */}
                         {line.lang && (
-                          <div className="flex justify-end border-b border-stroke px-2 py-1">
+                          <div className={`flex justify-end border-b border-stroke px-2 py-1 ${dense ? "print:hidden" : ""}`}>
                             <span className={`rounded px-1.5 text-[0.65rem] font-bold uppercase ${tone.pill}`}>{line.lang}</span>
                           </div>
                         )}
                         {/* Long lines wrap rather than scroll, so trailing comments (the results) stay visible. */}
-                        <pre className="px-3 py-2.5 font-mono text-[0.8rem] leading-relaxed text-foreground whitespace-pre-wrap break-words">
+                        <pre
+                          className={`px-3 py-2.5 font-mono text-[0.8rem] leading-relaxed text-foreground whitespace-pre-wrap break-words ${
+                            dense ? "print:px-1 print:py-0.5 print:text-[6.5pt] print:leading-tight" : ""
+                          }`}
+                        >
                           <code>{line.code}</code>
                         </pre>
                       </div>

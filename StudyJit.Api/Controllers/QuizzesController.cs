@@ -63,7 +63,12 @@ public record QuizDetail(
     [property: JsonPropertyName("written_answers")] List<WrittenAnswerDto> WrittenAnswers,
     GenerationProgressDto? Progress,
     /// <summary>The slides among the files it's made from, in name order (Lecture 2 before Lecture 10).</summary>
-    List<SlideDeckDto> Slides);
+    List<SlideDeckDto> Slides,
+    /// <summary>How much room the cheat sheet has: full, letter_2, letter_1 or card.</summary>
+    [property: JsonPropertyName("cheat_sheet_size")] string CheatSheetSize,
+    [property: JsonPropertyName("cheat_sheet_handwritten")] bool CheatSheetHandwritten,
+    /// <summary>While queued or generating, the parts being written; empty for all of them.</summary>
+    [property: JsonPropertyName("queued_parts")] List<string> QueuedParts);
 
 public record CreateQuizRequest(
     string? Name,
@@ -82,7 +87,10 @@ public record UpdateQuizRequest(
     string? Prompt,
     int? NumQuestions,
     decimal? LastScore,
-    [property: JsonPropertyName("course_id")] int? CourseId = null);
+    [property: JsonPropertyName("course_id")] int? CourseId = null,
+    /// <summary>full, letter_2 (one letter page, both sides), letter_1 (one side) or card (a 3×5 index card); takes effect when the cheat sheet is next written.</summary>
+    [property: JsonPropertyName("cheat_sheet_size")] string? CheatSheetSize = null,
+    [property: JsonPropertyName("cheat_sheet_handwritten")] bool? CheatSheetHandwritten = null);
 
 public record SuccessMessageResponse(bool Success, string Message);
 
@@ -142,7 +150,8 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
             q.Statements.OrderBy(x => x.Id).Select(x => new StatementDto(x.Id, x.Statement, x.IsTrue, x.Explanation)).ToList(),
             q.ShortAnswers.OrderBy(x => x.Id).Select(x => new ShortAnswerDto(x.Id, x.Question, x.Answer, x.Alternatives, x.Explanation)).ToList(),
             q.WrittenAnswers.OrderBy(x => x.Id).Select(x => new WrittenAnswerDto(x.Id, x.Question, x.Kind, x.ModelAnswer, x.KeyPoints)).ToList(),
-            progress.Get(q.Id), await Slides(q, HttpContext.RequestAborted)));
+            progress.Get(q.Id), await Slides(q, HttpContext.RequestAborted), q.CheatSheetSize, q.CheatSheetHandwritten,
+            q.GenerationStatus is GenerationStatus.Queued or GenerationStatus.Pending ? q.QueuedParts : []));
     }
 
     async Task<List<SlideDeckDto>> Slides(Quiz quiz, CancellationToken ct)
@@ -215,6 +224,14 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
                 return NotFoundError("Course not found.");
             quiz.CourseId = request.CourseId;
         }
+        if (request.CheatSheetSize != null)
+        {
+            if (!CheatSheetSize.All.Contains(request.CheatSheetSize))
+                return BadRequestError("Unknown cheat sheet size.");
+            quiz.CheatSheetSize = request.CheatSheetSize;
+        }
+        if (request.CheatSheetHandwritten != null)
+            quiz.CheatSheetHandwritten = request.CheatSheetHandwritten.Value;
         if (request.LastScore != null)
             quiz.LastScore = Math.Clamp(request.LastScore.Value, 0, 999.99m);
 

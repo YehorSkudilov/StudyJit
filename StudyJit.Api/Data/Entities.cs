@@ -91,6 +91,56 @@ public static class QuizKind
     public const string Exam = "exam";
 }
 
+/// <summary>
+/// The parts one generation writes, in the order the AI writes them. A regeneration can be limited to some of them
+/// (e.g. only the cheat sheet), leaving the others as they are.
+/// </summary>
+public static class QuizPart
+{
+    public const string Questions = "questions";
+    public const string TrueFalse = "true_false";
+    public const string ShortAnswers = "short_answers";
+    public const string WrittenAnswers = "written_answers";
+    public const string Summary = "summary";
+    public const string Terms = "terms";
+    public const string CheatSheet = "cheat_sheet";
+
+    public static readonly string[] All = [Questions, TrueFalse, ShortAnswers, WrittenAnswers, Summary, Terms, CheatSheet];
+
+    /// <summary>
+    /// The known parts among <paramref name="parts"/>, in writing order; null (everything) when none are given or they
+    /// are all of them.
+    /// </summary>
+    public static string[]? Normalize(IEnumerable<string>? parts)
+    {
+        var picked = parts == null ? [] : All.Where(parts.Contains).ToArray();
+        return picked.Length == 0 || picked.Length == All.Length ? null : picked;
+    }
+}
+
+/// <summary>
+/// How much room the cheat sheet has: "full" covers everything at whatever length it takes; the others fit what the
+/// student may bring into the exam (e.g. one letter page, both sides).
+/// </summary>
+public static class CheatSheetSize
+{
+    public const string Full = "full";
+    public const string LetterTwoSides = "letter_2";
+    public const string LetterOneSide = "letter_1";
+    public const string IndexCard = "card";
+
+    public static readonly string[] All = [Full, LetterTwoSides, LetterOneSide, IndexCard];
+
+    /// <summary>What the sheet must fit on, and roughly how many words that holds typed and written by hand; null for full.</summary>
+    public static (string Page, int Typed, int Handwritten)? Limit(string size) => size switch
+    {
+        LetterTwoSides => ("both sides of one letter-size (8.5×11 in) page", 2800, 1200),
+        LetterOneSide => ("one side of one letter-size (8.5×11 in) page", 1400, 600),
+        IndexCard => ("both sides of one 3×5 in index card", 400, 180),
+        _ => null,
+    };
+}
+
 public class Quiz
 {
     public int Id { get; set; }
@@ -113,6 +163,15 @@ public class Quiz
     public string? Summary { get; set; }
     /// <summary>A condensed, printable one-page version of the material, written with the questions.</summary>
     public string? CheatSheet { get; set; }
+    /// <summary>How much room the cheat sheet has (see <see cref="Data.CheatSheetSize"/>).</summary>
+    public string CheatSheetSize { get; set; } = Data.CheatSheetSize.Full;
+    /// <summary>The student copies the cheat sheet out by hand, so it has to be shorter and quick to write.</summary>
+    public bool CheatSheetHandwritten { get; set; }
+    /// <summary>
+    /// While queued or generating, the parts to write (see <see cref="QuizPart"/>); empty for all of them. Kept so a
+    /// restart picks up the same work.
+    /// </summary>
+    public List<string> QueuedParts { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
 
     public List<QuizQuestion> Questions { get; set; } = [];

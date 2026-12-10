@@ -47,6 +47,12 @@ public class QuizSource
     public string? Prompt { get; init; }
     /// <summary>An exam (e.g. a midterm) covering several study sets, so its cheat sheet spans all of them.</summary>
     public bool IsExam { get; init; }
+    /// <summary>The parts to write (see <see cref="QuizPart"/>), in writing order; all of them unless only some are being redone.</summary>
+    public string[] Parts { get; init; } = QuizPart.All;
+    /// <summary>How much room the cheat sheet has (see <see cref="CheatSheetSize"/>).</summary>
+    public string CheatSheetSize { get; init; } = Data.CheatSheetSize.Full;
+    /// <summary>The student copies the cheat sheet out by hand.</summary>
+    public bool CheatSheetHandwritten { get; init; }
     /// <summary>Plain-text files, inlined into the request.</summary>
     public List<(string Name, string Text)> Texts { get; } = [];
     /// <summary>Images, sent for the model to look at.</summary>
@@ -65,6 +71,7 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
 {
     public bool IsConfigured => !string.IsNullOrWhiteSpace(options.ApiKey);
 
+    /// <summary>What applies to every part; each part's own instructions follow (see <see cref="PartInstructions"/>).</summary>
     const string Instructions = """
         You are an expert teacher preparing study material for a student revising. Base everything on the attached
         material when there is any (search it with file_search), otherwise on the topic, and write in the language of the
@@ -79,7 +86,12 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         assessment weights, exam or midterm format and rules, deadlines, attendance, course policies, instructors, office
         hours, textbooks, schedules and the like. Write no items, terms or cheat-sheet lines about them, even when the
         material (e.g. a syllabus or an introductory lecture) spends time on them.
+        """;
 
+    /// <summary>How to write each part, sent only for the parts being written.</summary>
+    static readonly Dictionary<string, string> PartInstructions = new()
+    {
+        [QuizPart.Questions] = """
         questions (multiple choice): a bank the student is drilled from many times, a different mix each session, so it
         covers the material completely and varies:
         - Decide how many the material needs: go through every concept, fact, process, formula and example and write at
@@ -93,18 +105,21 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
           "all of the above", "none of the above", or questions whose answer depends on opinion.
         - "explanation": one or two sentences on why the right option is right (and, when useful, why a tempting wrong
           one isn't).
-
+        """,
+        [QuizPart.TrueFalse] = """
         true_false: 15 to 40 statements for a rapid true-or-false round. Each is one complete, self-contained
         declarative sentence about the material that is unambiguously true or unambiguously false: not a question, not
         a bare value or line of code on its own, and with no "always/never" wording that makes it a trick. Make about
         half false, each by changing one key detail of a true fact into a believable misconception. "explanation" says
         why it's true, or what's actually right if it's false.
-
+        """,
+        [QuizPart.ShortAnswers] = """
         short_answers: 10 to 30 questions answered by typing a few words (1 to 4): a term, name, number, keyword or
         short expression. Ask only things with one clear answer a student could recall exactly; skip anything that needs
         a sentence to answer. "answer" is the expected answer; "alternatives" lists other answers that should also count
         (synonyms, abbreviations, other notations, with or without units); "explanation" is one sentence.
-
+        """,
+        [QuizPart.WrittenAnswers] = """
         written_answers: 6 to 20 exam-style open questions answered in a few sentences or in code, which an AI marks
         against key points, like the long-answer part of a written exam. Mix "explain"/"describe"/"compare" questions
         ("What is a lambda expression and how is it used?", "Describe the difference between interfaces and abstract
@@ -114,14 +129,17 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         "explain". "model_answer" is a complete full-marks answer (Markdown; code in fenced blocks). "key_points" lists
         2 to 6 short, checkable things a full-marks answer must contain (for code: what it must declare, return or
         handle), each worth the same.
-
+        """,
+        [QuizPart.Terms] = """
         terms (for flashcards and a term-matching game): every important term, name, concept and formula in the
         material (as many as it has, up to 40). "definition" is one short sentence (under 20 words) that identifies the
         term without using the term itself or words formed from it.
-
+        """,
+        [QuizPart.Summary] = """
         summary: a concise study guide of the material in Markdown: a few "## " sections of short paragraphs and "- "
         bullet points, with key ideas in **bold**. No more than about 400 words.
-
+        """,
+        [QuizPart.CheatSheet] = """
         cheat_sheet: the notes a student would bring into an exam, in Markdown. It must cover ALL of the material: every
         topic, concept, syntax form, rule, formula and process that could be examined gets a place, not just the
         highlights. Make it example-led: for each concept show a short, concrete example (a few lines of code, a worked
@@ -138,7 +156,12 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         - "- " bullets for facts, rules and comparisons, with **bold** on the words that matter most.
         Finish with a "## Common mistakes" section when the material has pitfalls worth flagging, each with the wrong and
         the right version.
-        """;
+        """,
+    };
+
+    /// <summary>The shared instructions and those of the parts being written.</summary>
+    static string InstructionsFor(string[] parts) =>
+        string.Join("\n\n", parts.Select(p => PartInstructions[p]).Prepend(Instructions));
 
     /// <summary>Writes the study material, reporting how far it has got through <paramref name="report"/> as it goes.</summary>
     public async Task<GeneratedQuiz> GenerateAsync(QuizSource source, Action<Func<GenerationProgressDto, GenerationProgressDto>> report, CancellationToken ct)
@@ -177,11 +200,11 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
             var body = new JsonObject
             {
                 ["model"] = options.Model,
-                ["instructions"] = Instructions,
+                ["instructions"] = InstructionsFor(source.Parts),
                 ["input"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = content } },
                 ["text"] = new JsonObject
                 {
-                    ["format"] = new JsonObject { ["type"] = "json_schema", ["name"] = "quiz", ["strict"] = true, ["schema"] = Schema() },
+                    ["format"] = new JsonObject { ["type"] = "json_schema", ["name"] = "quiz", ["strict"] = true, ["schema"] = Schema(source.Parts) },
                 },
             };
             if (vectorStoreId != null)
@@ -203,7 +226,7 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
             }, ct);
             if (response["status"]?.GetValue<string>() is { } status && status != "completed")
                 throw new QuizGenerationException("The AI didn't finish the quiz. Try fewer questions or smaller files.");
-            return Check(OutputText(response));
+            return Check(OutputText(response), source.Parts);
         }
         finally
         {
@@ -396,18 +419,54 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
             text.AppendLine($"Topic and instructions: {source.Prompt}");
         if (hasDocuments)
             text.AppendLine("Use the attached documents as the main source.");
-        if (source.IsExam)
+        if (source.Parts.Length < QuizPart.All.Length)
+            text.AppendLine($"Write only these parts this time: {string.Join(", ", source.Parts)}.");
+        var limit = Data.CheatSheetSize.Limit(source.CheatSheetSize);
+        var writesSheet = source.Parts.Contains(QuizPart.CheatSheet);
+        if (source.IsExam && writesSheet && limit == null)
             text.AppendLine("""
                 This is an exam (e.g. a midterm) covering every study set below. Its cheat_sheet must cover all of them
                 completely: every topic of every set, each with its examples, not a summary of the highlights. Use the sets'
                 cheat sheets as a checklist and go beyond them where the material has more; expect 1500 to 3500 words.
                 """);
+        else if (source.IsExam)
+            text.AppendLine("This is an exam (e.g. a midterm) covering every study set below; cover all of them.");
+        if (writesSheet && limit is var (page, typed, handwritten))
+            text.AppendLine(SheetLimit(page, source.CheatSheetHandwritten ? handwritten : typed, source.CheatSheetHandwritten, source.IsExam));
         foreach (var (name, content) in source.Texts)
             text.AppendLine().AppendLine($"--- {name} ---").AppendLine(content);
         return text.ToString();
     }
 
-    static JsonObject Schema() => SchemaObject(new()
+    /// <summary>
+    /// The cheat sheet's room, which overrides the length guidance in its instructions: the student may only bring so
+    /// much paper into the exam, so it has to choose what earns its space.
+    /// </summary>
+    static string SheetLimit(string page, int words, bool handwritten, bool isExam) => $"""
+        SIZE LIMIT for cheat_sheet (this overrides its length guidance): the student may bring only {page} into the exam,
+        {(handwritten ? "copied out BY HAND" : "printed in small type")}. Keep the whole sheet to at most about {words} words,
+        code and formulas included; going over is a failure, so stay under. It is still the student's only reference
+        {(isExam ? "for every study set below, so give each a share of the room in proportion to its material" : "for the material")}:
+        - Keep what is hard to remember and likely to be examined: formulas, exact syntax, rules and their exceptions,
+          definitions that are easy to confuse, steps in order, key numbers, and the most common mistakes. Leave out what a
+          student who studied would know anyway, introductions, and anything that only repeats another line.
+        - Be terse: fragments instead of sentences, symbols and abbreviations (→, ⇒, ≠, ≈, ∴, w/, b/c, e.g., def, fn,
+          var), "- **Term**: meaning" lines of a few words.
+        - Examples only where one teaches more than words, each at most 2 or 3 lines, ideally inline in `backticks`.
+        - Fewer, broader "## " sections: merge small topics. Fold the worst pitfalls into their topic as "✗ wrong → ✓
+          right" instead of a separate "Common mistakes" section, unless there is room left.
+        {(handwritten
+            ? "- It is written by hand, so every word costs time: no long code blocks or tables, short lines that are quick to copy, and no decoration."
+            : "- It is printed in narrow columns, so keep code lines short (under about 45 characters).")}
+        """;
+
+    static JsonObject Schema(string[] parts)
+    {
+        var all = SchemaParts();
+        return SchemaObject(parts.ToDictionary(p => p, p => all[p]));
+    }
+
+    static Dictionary<string, JsonNode> SchemaParts() => new()
     {
         ["questions"] = SchemaArray(SchemaObject(new()
         {
@@ -439,11 +498,11 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         ["summary"] = SchemaString(),
         ["terms"] = SchemaArray(SchemaObject(new() { ["term"] = SchemaString(), ["definition"] = SchemaString() })),
         ["cheat_sheet"] = SchemaString(),
-    });
+    };
 
 
     /// <summary>Keeps the questions with four distinct options and a right answer among them, and the complete terms.</summary>
-    static GeneratedQuiz Check(string text)
+    static GeneratedQuiz Check(string text, string[] parts)
     {
         QuizJson? quiz;
         try
@@ -464,7 +523,7 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
                 continue;
             kept.Add(new GeneratedQuestion(q.Question.Trim(), opts, correct, q.Explanation?.Trim() ?? ""));
         }
-        if (kept.Count == 0)
+        if (kept.Count == 0 && parts.Contains(QuizPart.Questions))
             throw new QuizGenerationException("The AI didn't write any usable questions. Please try again.");
 
         var terms = (quiz?.Terms ?? [])
@@ -500,8 +559,12 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
             .DistinctBy(w => w.Question, StringComparer.OrdinalIgnoreCase)
             .Take(MaxWrittenAnswers).ToList();
 
-        return new GeneratedQuiz(kept.Take(MaxQuestions).ToList(), quiz?.Summary?.Trim() ?? "", terms, quiz?.CheatSheet?.Trim() ?? "",
+        var generated = new GeneratedQuiz(kept.Take(MaxQuestions).ToList(), quiz?.Summary?.Trim() ?? "", terms, quiz?.CheatSheet?.Trim() ?? "",
             statements, shortAnswers, writtenAnswers);
+        // Rewriting just the cheat sheet (say) and getting nothing back would wipe the one there is.
+        if (parts.Contains(QuizPart.CheatSheet) && generated.CheatSheet.Length == 0 && parts.All(p => p is QuizPart.CheatSheet or QuizPart.Summary))
+            throw new QuizGenerationException("The AI didn't write the cheat sheet. Please try again.");
+        return generated;
     }
 
     /// <summary>

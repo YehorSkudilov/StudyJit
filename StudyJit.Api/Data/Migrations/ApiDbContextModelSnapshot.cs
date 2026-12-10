@@ -329,6 +329,16 @@ namespace StudyJit.Api.Data.Migrations
                     b.Property<string>("CheatSheet")
                         .HasColumnType("text");
 
+                    b.Property<bool>("CheatSheetHandwritten")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("CheatSheetSize")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("full");
+
                     b.Property<int?>("CourseId")
                         .HasColumnType("integer");
 
@@ -370,6 +380,12 @@ namespace StudyJit.Api.Data.Migrations
 
                     b.Property<int?>("QueueNumber")
                         .HasColumnType("integer");
+
+                    b.PrimitiveCollection<List<string>>("QueuedParts")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text[]")
+                        .HasDefaultValueSql("'{}'");
 
                     b.PrimitiveCollection<List<int>>("SourceQuizIds")
                         .IsRequired()

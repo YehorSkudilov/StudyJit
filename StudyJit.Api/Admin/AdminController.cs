@@ -254,7 +254,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             .ExecuteUpdateAsync(s => s.SetProperty(q => q.GenerationStatus, GenerationStatus.Queued), ct);
         if (updated == 0)
             return NotFoundError("Quiz not found, or it's generating right now.");
-        await queue.EnqueueAsync(id, ct);
+        await queue.EnqueueAsync(id, ct: ct);
         return Ok(Success());
     }
 

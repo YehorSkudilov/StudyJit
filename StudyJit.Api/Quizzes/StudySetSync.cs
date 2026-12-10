@@ -86,7 +86,7 @@ public class StudySetSync(ApiDbContext db, QuizGenerationQueue queue, OpenAiQuiz
     /// Queues the quizzes for (re)generation. The exams built on a study set follow once it's done (see
     /// <see cref="SetGeneratedAsync"/>), so they're written from its new material.
     /// </summary>
-    async Task QueueAsync(List<Quiz> quizzes, CancellationToken ct)
+    async Task QueueAsync(List<Quiz> quizzes, CancellationToken ct, string[]? parts = null)
     {
         if (!openAi.IsConfigured || quizzes.Count == 0)
             return;
@@ -94,11 +94,25 @@ public class StudySetSync(ApiDbContext db, QuizGenerationQueue queue, OpenAiQuiz
             quiz.GenerationStatus = GenerationStatus.Queued;
         await db.SaveChangesAsync(ct);
         foreach (var quiz in quizzes)
-            await queue.EnqueueAsync(quiz.Id, ct);
+            await queue.EnqueueAsync(quiz.Id, parts, ct);
     }
 
-    /// <summary>After a study set is (re)generated, however that started: the exams that cover it are rebuilt.</summary>
-    public async Task SetGeneratedAsync(int setId, CancellationToken ct) => await QueueAsync(await ExamsOn(setId, ct), ct);
+    /// <summary>
+    /// After a study set is (re)generated, however that started: the exams that cover it are rebuilt. When only some
+    /// parts were (<paramref name="parts"/>), the exams rewrite just the ones they read from a set, its study guide and
+    /// cheat sheet; other parts of a set (its questions, terms, …) don't feed an exam, so nothing follows them.
+    /// </summary>
+    public async Task SetGeneratedAsync(int setId, string[]? parts, CancellationToken ct)
+    {
+        string[]? follow = null;
+        if (parts != null)
+        {
+            follow = parts.Intersect([QuizPart.Summary, QuizPart.CheatSheet]).ToArray();
+            if (follow.Length == 0)
+                return;
+        }
+        await QueueAsync(await ExamsOn(setId, ct), ct, follow);
+    }
 
     Task<Quiz?> SetOf(int folderId, CancellationToken ct) =>
         db.Quizzes.FirstOrDefaultAsync(q => q.FolderId == folderId && q.Kind == QuizKind.Set, ct);

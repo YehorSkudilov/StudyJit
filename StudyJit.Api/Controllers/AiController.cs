@@ -20,7 +20,8 @@ public record ParseCoursesResponse(List<ParsedCourse> Courses);
 
 public record CreatedQuizzesResponse(List<QuizSummary> Created);
 
-public record RegenerateRequest([property: JsonPropertyName("quiz_ids")] int[] QuizIds);
+/// <summary>Parts (see <see cref="QuizPart"/>) limits what's rewritten, e.g. ["cheat_sheet"]; leave it out for everything.</summary>
+public record RegenerateRequest([property: JsonPropertyName("quiz_ids")] int[] QuizIds, string[]? Parts = null);
 
 public record RegenerateResponse(int Queued);
 
@@ -60,7 +61,7 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
             quiz.GenerationStatus = GenerationStatus.Queued;
             await db.SaveChangesAsync(ct);
         }
-        var place = await queue.EnqueueAsync(quiz.Id, ct);
+        var place = await queue.EnqueueAsync(quiz.Id, ct: ct);
         return Ok(new GenerateQuizResponse(true, place == 0 ? GenerationStatus.Pending : GenerationStatus.Queued, quiz.Id, place));
     }
 
@@ -107,6 +108,8 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
             return Error(StatusCodes.Status503ServiceUnavailable, "Quiz generation isn't set up on this server.");
         if (request.QuizIds is not { Length: > 0 })
             return BadRequestError("Pick at least one study set.");
+        if (request.Parts is { Length: > 0 } asked && asked.Except(QuizPart.All).FirstOrDefault() is { } unknown)
+            return BadRequestError($"There's no part called \"{unknown}\".");
         var userId = me.Id;
         var quizzes = await db.Quizzes.Where(q => q.UserId == userId && request.QuizIds.Contains(q.Id) && q.GenerationStatus != GenerationStatus.Pending)
             .OrderBy(q => q.Id).ToListAsync(ct);
@@ -114,7 +117,7 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
             quiz.GenerationStatus = GenerationStatus.Queued;
         await db.SaveChangesAsync(ct);
         foreach (var quiz in quizzes)
-            await queue.EnqueueAsync(quiz.Id, ct);
+            await queue.EnqueueAsync(quiz.Id, request.Parts, ct);
         return Ok(new RegenerateResponse(quizzes.Count));
     }
 
@@ -215,7 +218,7 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
         db.Quizzes.AddRange(quizzes);
         await db.SaveChangesAsync(ct);
         foreach (var quiz in quizzes)
-            await queue.EnqueueAsync(quiz.Id, ct);
+            await queue.EnqueueAsync(quiz.Id, ct: ct);
         return quizzes.Select(QuizzesController.Summary).ToList();
     }
 }

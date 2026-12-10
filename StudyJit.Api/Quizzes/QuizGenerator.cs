@@ -3,7 +3,10 @@ using StudyJit.Api.Data;
 
 namespace StudyJit.Api.Quizzes;
 
-/// <summary>Generates one quiz's questions, study guide and key terms from its topic and linked files, replacing any it had.</summary>
+/// <summary>
+/// Generates one quiz's questions, study guide, key terms and the rest from its topic and linked files, replacing what it
+/// had; or just some of those parts (e.g. only the cheat sheet), leaving the others as they are.
+/// </summary>
 public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSync studySets, GenerationProgress progress, ILogger<QuizGenerator> log)
 {
     static readonly string[] TextExtensions = [".txt", ".md", ".csv", ".json", ".html", ".htm", ".xml", ".rtf"];
@@ -29,19 +32,25 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
             .ToListAsync(ct);
     }
 
-    public async Task GenerateAsync(int quizId, CancellationToken ct)
+    /// <summary>Writes the quiz's <paramref name="parts"/> (see <see cref="QuizPart"/>), or all of them when null.</summary>
+    public async Task GenerateAsync(int quizId, string[]? parts, CancellationToken ct)
     {
+        var writing = QuizPart.Normalize(parts) ?? QuizPart.All;
         var quiz = await db.Quizzes.FirstOrDefaultAsync(q => q.Id == quizId, ct);
         if (quiz == null)
             return;
         quiz.GenerationStatus = GenerationStatus.Pending;
         quiz.QueueNumber = null;
         await db.SaveChangesAsync(ct);
-        progress.Start(quizId);
+        progress.Start(quizId, writing);
 
         try
         {
-            var source = new QuizSource { Name = quiz.Name, Description = quiz.Description, Prompt = quiz.Prompt, IsExam = quiz.Kind == QuizKind.Exam };
+            var source = new QuizSource
+            {
+                Name = quiz.Name, Description = quiz.Description, Prompt = quiz.Prompt, IsExam = quiz.Kind == QuizKind.Exam,
+                Parts = writing, CheatSheetSize = quiz.CheatSheetSize, CheatSheetHandwritten = quiz.CheatSheetHandwritten,
+            };
             // The quiz's own files; a study set's folder's files; and an exam's study sets' files, guides and cheat sheets.
             var sources = quiz.Kind == QuizKind.Exam && quiz.SourceQuizIds.Count > 0
                 ? await db.Quizzes.AsNoTracking().Where(q => quiz.SourceQuizIds.Contains(q.Id) && q.UserId == quiz.UserId).ToListAsync(ct)
@@ -73,35 +82,54 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
 
             var generated = await openAi.GenerateAsync(source, change => progress.Update(quizId, change), ct);
             progress.Update(quizId, p => p with { Stage = "saving" });
-            await db.QuizQuestions.Where(q => q.QuizId == quizId).ExecuteDeleteAsync(ct);
-            await db.QuizTerms.Where(t => t.QuizId == quizId).ExecuteDeleteAsync(ct);
-            await db.QuizStatements.Where(s => s.QuizId == quizId).ExecuteDeleteAsync(ct);
-            await db.QuizShortAnswers.Where(s => s.QuizId == quizId).ExecuteDeleteAsync(ct);
-            await db.QuizWrittenAnswers.Where(w => w.QuizId == quizId).ExecuteDeleteAsync(ct);
-            db.QuizQuestions.AddRange(generated.Questions.Select(q => new QuizQuestion
+            bool Writes(string part) => writing.Contains(part);
+            if (Writes(QuizPart.Questions))
             {
-                QuizId = quizId, Question = q.Question, Options = q.Options, CorrectAnswer = q.Correct, Explanation = q.Explanation,
-            }));
-            db.QuizTerms.AddRange(generated.Terms.Select(t => new QuizTerm { QuizId = quizId, Term = t.Term, Definition = t.Definition }));
-            db.QuizStatements.AddRange(generated.Statements.Select(s => new QuizStatement
+                await db.QuizQuestions.Where(q => q.QuizId == quizId).ExecuteDeleteAsync(ct);
+                db.QuizQuestions.AddRange(generated.Questions.Select(q => new QuizQuestion
+                {
+                    QuizId = quizId, Question = q.Question, Options = q.Options, CorrectAnswer = q.Correct, Explanation = q.Explanation,
+                }));
+            }
+            if (Writes(QuizPart.Terms))
             {
-                QuizId = quizId, Statement = s.Statement, IsTrue = s.IsTrue, Explanation = s.Explanation,
-            }));
-            db.QuizShortAnswers.AddRange(generated.ShortAnswers.Select(s => new QuizShortAnswer
+                await db.QuizTerms.Where(t => t.QuizId == quizId).ExecuteDeleteAsync(ct);
+                db.QuizTerms.AddRange(generated.Terms.Select(t => new QuizTerm { QuizId = quizId, Term = t.Term, Definition = t.Definition }));
+            }
+            if (Writes(QuizPart.TrueFalse))
             {
-                QuizId = quizId, Question = s.Question, Answer = s.Answer, Alternatives = s.Alternatives, Explanation = s.Explanation,
-            }));
-            db.QuizWrittenAnswers.AddRange(generated.WrittenAnswers.Select(w => new QuizWrittenAnswer
+                await db.QuizStatements.Where(s => s.QuizId == quizId).ExecuteDeleteAsync(ct);
+                db.QuizStatements.AddRange(generated.Statements.Select(s => new QuizStatement
+                {
+                    QuizId = quizId, Statement = s.Statement, IsTrue = s.IsTrue, Explanation = s.Explanation,
+                }));
+            }
+            if (Writes(QuizPart.ShortAnswers))
             {
-                QuizId = quizId, Question = w.Question, Kind = w.Kind, ModelAnswer = w.ModelAnswer, KeyPoints = w.KeyPoints,
-            }));
-            quiz.Summary = generated.Summary;
-            quiz.CheatSheet = generated.CheatSheet;
+                await db.QuizShortAnswers.Where(s => s.QuizId == quizId).ExecuteDeleteAsync(ct);
+                db.QuizShortAnswers.AddRange(generated.ShortAnswers.Select(s => new QuizShortAnswer
+                {
+                    QuizId = quizId, Question = s.Question, Answer = s.Answer, Alternatives = s.Alternatives, Explanation = s.Explanation,
+                }));
+            }
+            if (Writes(QuizPart.WrittenAnswers))
+            {
+                await db.QuizWrittenAnswers.Where(w => w.QuizId == quizId).ExecuteDeleteAsync(ct);
+                db.QuizWrittenAnswers.AddRange(generated.WrittenAnswers.Select(w => new QuizWrittenAnswer
+                {
+                    QuizId = quizId, Question = w.Question, Kind = w.Kind, ModelAnswer = w.ModelAnswer, KeyPoints = w.KeyPoints,
+                }));
+            }
+            if (Writes(QuizPart.Summary))
+                quiz.Summary = generated.Summary;
+            if (Writes(QuizPart.CheatSheet))
+                quiz.CheatSheet = generated.CheatSheet;
             quiz.GenerationStatus = GenerationStatus.Success;
             await db.SaveChangesAsync(ct);
-            log.LogInformation("Quiz {QuizId} generated with {Count} questions and {Terms} terms.", quizId, generated.Questions.Count, generated.Terms.Count);
+            log.LogInformation("Quiz {QuizId} generated ({Parts}) with {Count} questions and {Terms} terms.", quizId,
+                string.Join(", ", writing), generated.Questions.Count, generated.Terms.Count);
             if (quiz.Kind == QuizKind.Set)
-                await studySets.SetGeneratedAsync(quizId, ct);
+                await studySets.SetGeneratedAsync(quizId, QuizPart.Normalize(writing), ct);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import QuizCard from "@/components/QuizCard";
 import FileUploadPopup from "@/components/FileUploadPopup";
+import RegenerateModal from "@/components/RegenerateModal";
 import AlertPopup from "@/components/AlertPopup";
 import Modal from "@/components/ui/Modal";
 import EmptyState from "@/components/ui/EmptyState";
@@ -50,7 +51,6 @@ import {
   listFolders,
   moveFiles,
   organizeFiles,
-  regenerateMany,
   renameFolder,
   updateCourse,
   uploadFile,
@@ -194,8 +194,6 @@ function SetsSection({
 }) {
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
   const folderName = (id: number | null) => folders.find((f) => f.id === id)?.name;
   const toggle = (id: number) =>
     setPicked((p) => {
@@ -208,18 +206,7 @@ function SetsSection({
     setSelecting(false);
     setPicked(new Set());
   };
-  const regenerateSelected = async () => {
-    setBusy(true);
-    try {
-      await regenerateMany([...picked]);
-      stopSelecting();
-      await onRegenerated();
-    } catch (e) {
-      setMessage((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const [choosing, setChoosing] = useState(false);
   // In folder order, so the weeks read in sequence; sets from before folders come last.
   const ordered = [...sets].sort((a, b) => {
     const fa = folders.findIndex((f) => f.id === a.folder_id);
@@ -243,9 +230,9 @@ function SetsSection({
               >
                 <CheckCheck className="w-4 h-4" /> {picked.size === sets.length ? "Select none" : "Select all"}
               </button>
-              <button onClick={regenerateSelected} className="btn-primary" disabled={picked.size === 0 || busy}>
-                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                Regenerate{picked.size ? ` ${picked.size}` : ""}
+              <button onClick={() => setChoosing(true)} className="btn-primary" disabled={picked.size === 0}>
+                <RefreshCw className="w-4 h-4" />
+                Regenerate{picked.size ? ` ${picked.size}` : ""}…
               </button>
               <button onClick={stopSelecting} className="btn-ghost">
                 Cancel
@@ -265,7 +252,8 @@ function SetsSection({
             exit={{ opacity: 0, height: 0 }}
             className="mb-4 text-sm text-muted"
           >
-            Tap study sets to pick them, then regenerate. Exams that cover them are rebuilt afterwards.
+            Tap study sets to pick them, then regenerate everything or just some parts (like the cheat sheet). Exams that cover them follow
+            afterwards.
           </motion.p>
         )}
       </AnimatePresence>
@@ -330,7 +318,16 @@ function SetsSection({
           ))}
         </div>
       )}
-      {message && <AlertPopup message={message} onClose={() => setMessage(null)} />}
+      <RegenerateModal
+        isOpen={choosing}
+        onClose={() => setChoosing(false)}
+        quizIds={[...picked]}
+        onDone={async () => {
+          setChoosing(false);
+          stopSelecting();
+          await onRegenerated();
+        }}
+      />
     </>
   );
 }
