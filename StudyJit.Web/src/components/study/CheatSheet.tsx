@@ -114,7 +114,7 @@ function Inline({ text, tone }: { text: string; tone: Tone }) {
     <>
       {text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) =>
         part.startsWith("**") && part.endsWith("**") ? (
-          <mark key={i} className={`paper-plain rounded px-0.5 font-bold text-foreground ${tone.mark} [box-decoration-break:clone]`}>
+          <mark key={i} className={`rounded px-0.5 font-bold text-foreground print:text-black! ${tone.mark} [box-decoration-break:clone]`}>
             {part.slice(2, -2)}
           </mark>
         ) : part.startsWith("`") && part.endsWith("`") ? (
@@ -122,7 +122,7 @@ function Inline({ text, tone }: { text: string; tone: Tone }) {
             key={i}
             // Short code stays on one line; longer code wraps inside the card (anywhere, as code has few spaces) rather than run off its edge.
             // Inline padding doesn't make a line taller, so a chip keeps it small enough not to reach the lines around it.
-            className={`paper-plain rounded-md bg-surface-2 border border-stroke px-1.5 py-px font-mono text-[0.85em] text-foreground [box-decoration-break:clone] ${
+            className={`rounded-md bg-surface-2 border border-stroke px-1.5 py-px font-mono text-[0.85em] text-foreground [box-decoration-break:clone] ${
               part.length <= 30 ? "whitespace-nowrap" : "whitespace-pre-wrap [overflow-wrap:anywhere]"
             } sheet:py-0 sheet:px-[0.2em] sheet:rounded-sm sheet:border-[0.5px] sheet:whitespace-pre-wrap sheet:[overflow-wrap:anywhere]`}
           >
@@ -234,6 +234,21 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
     window.addEventListener("beforeprint", refit);
     return () => window.removeEventListener("beforeprint", refit);
   }, [refit]);
+  // While printing, the page is named after the sheet, so a browser that still prints its header shows that, not the site.
+  useEffect(() => {
+    let title = document.title;
+    const before = () => {
+      title = document.title;
+      document.title = current.name;
+    };
+    const after = () => (document.title = title);
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
+    return () => {
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
+    };
+  }, [current.name]);
 
   useEffect(() => {
     if (!rewriting) return;
@@ -359,7 +374,7 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
       {/* Section cards, flowing in columns */}
       {/* Size-limited sheets print dense: more columns, small type, thin cards, to use the paper the student may bring. */}
       <div
-        className={`cheatsheet-paper columns-1 md:columns-2 xl:columns-3 gap-5 ${
+        className={`columns-1 md:columns-2 xl:columns-3 gap-5 ${
           dense
             ? `${paper!.columns === 2 ? "sheet:columns-2" : "sheet:columns-3"} sheet:gap-[var(--sheet-gap)] sheet:w-[var(--sheet-width)] sheet:text-[length:var(--sheet-font)] sheet:leading-[1.3]`
             : "print:columns-2 print:gap-4"
@@ -382,10 +397,10 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                 dense ? "sheet:overflow-visible sheet:[transform:none!important] sheet:[opacity:1!important] sheet:mb-[0.4em] sheet:rounded-md sheet:break-inside-auto sheet:[box-decoration-break:clone] sheet:shadow-none" : "print:mb-3"
               }`}
             >
-              <div className={`paper-hide h-1.5 bg-gradient-to-r ${tone.bar} ${dense ? "sheet:h-0.5" : ""}`} />
+              <div className={`h-1.5 bg-gradient-to-r ${tone.bar} ${dense ? "sheet:h-0.5" : ""}`} />
               <div className={`p-5 ${dense ? "sheet:px-[0.4em] sheet:py-[0.3em]" : "print:p-3"}`}>
                 <h2 className={`flex items-center gap-2.5 mb-3 ${dense ? "sheet:mb-[0.2em] sheet:gap-1" : ""}`}>
-                  <span className={`paper-hide w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 ${tone.icon} ${dense ? "sheet:hidden" : ""}`}>
+                  <span className={`w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0 ${tone.icon} print:text-black! ${dense ? "sheet:hidden" : ""}`}>
                     <Icon className="w-4 h-4" />
                   </span>
                   <span className="font-extrabold leading-tight min-w-0 [overflow-wrap:anywhere]">
@@ -401,7 +416,7 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                       // On paper a definition runs on from its term, on one line, to save room.
                       <div key={j} className={`flex flex-col gap-0.5 ${dense ? "sheet:block" : ""}`}>
                         <span
-                          className={`paper-plain self-start rounded-lg px-2 py-0.5 text-[0.8rem] font-bold ${tone.pill} ${
+                          className={`self-start rounded-lg px-2 py-0.5 text-[0.8rem] font-bold ${tone.pill} print:text-black! ${
                             dense ? "sheet:text-[1em] sheet:px-[0.25em] sheet:py-0 sheet:mr-[0.3em] sheet:rounded" : ""
                           }`}
                         >
@@ -414,7 +429,7 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                     ) : line.kind === "step" ? (
                       <div key={j} className={`flex gap-2.5 ${dense ? "sheet:gap-[0.35em]" : ""}`}>
                         <span
-                          className={`paper-plain w-5 h-5 mt-0.5 rounded-full text-[0.7rem] font-extrabold flex items-center justify-center flex-shrink-0 ${tone.icon} ${
+                          className={`w-5 h-5 mt-0.5 rounded-full text-[0.7rem] font-extrabold flex items-center justify-center flex-shrink-0 ${tone.icon} print:text-black! ${
                             dense ? "sheet:w-[1.2em] sheet:h-[1.2em] sheet:mt-0 sheet:text-[0.8em]" : ""
                           }`}
                         >
@@ -425,11 +440,11 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                         </span>
                       </div>
                     ) : line.kind === "code" ? (
-                      <div key={j} className="paper-plain rounded-xl bg-surface-2 border border-stroke overflow-hidden">
+                      <div key={j} className="rounded-xl bg-surface-2 border border-stroke overflow-hidden">
                         {/* The language sits in its own strip, so it never covers the code. */}
                         {line.lang && (
-                          <div className={`paper-hide flex justify-end border-b border-stroke px-2 py-1 ${dense ? "sheet:hidden" : ""}`}>
-                            <span className={`rounded px-1.5 text-[0.65rem] font-bold uppercase ${tone.pill}`}>{line.lang}</span>
+                          <div className={`flex justify-end border-b border-stroke px-2 py-1 ${dense ? "sheet:hidden" : ""}`}>
+                            <span className={`rounded px-1.5 text-[0.65rem] font-bold uppercase ${tone.pill} print:text-black!`}>{line.lang}</span>
                           </div>
                         )}
                         {/* Long lines wrap rather than scroll, so trailing comments (the results) stay visible. */}
@@ -444,7 +459,7 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                     ) : line.kind === "bullet" ? (
                       <div key={j} className={`flex gap-2.5 ${dense ? "sheet:gap-[0.35em]" : ""}`}>
                         <span
-                          className={`paper-dot w-1.5 h-1.5 mt-[0.45rem] rounded-full flex-shrink-0 bg-gradient-to-br ${tone.bar} ${
+                          className={`w-1.5 h-1.5 mt-[0.45rem] rounded-full flex-shrink-0 bg-gradient-to-br ${tone.bar} ${
                             dense ? "sheet:w-[0.35em] sheet:h-[0.35em] sheet:mt-[0.45em]" : ""
                           }`}
                         />

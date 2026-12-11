@@ -271,46 +271,32 @@ body {
   scrollbar-color: rgba(107, 114, 128, 0.35) transparent;
 }
 
+
 /*
- * A printed cheat sheet is only its content, in black on white: the cards lose their borders, shadows and colour
- * bars, and highlights, code chips, term pills and step badges become plain bold or monospace text. Also while the
- * page measures how it fits its paper (sheet-measuring), so the measuring matches the print.
+ * On paper: always the light theme, so printing from dark mode doesn't put light text on white paper; the decorations
+ * (colour bars, tinted chips and pills) print as they look, and secondary grey text is darkened. Coloured text is
+ * made black where it's printed (print:text-black! on it), so it all reads in black and white too.
  */
 @media print {
-  .cheatsheet-paper section {
-    border: none !important;
-    box-shadow: none !important;
-    background: none !important;
-    border-radius: 0 !important;
+  :root,
+  :root[data-theme],
+  :root:not([data-theme="light"]) {
+    --background: #ffffff !important;
+    --foreground: #000000 !important;
+    --surface: #ffffff !important;
+    --surface-2: #eef1f5 !important;
+    --stroke: #c5ced9 !important;
+    --muted: #1f2937 !important;
+    --brand: #1d6fd8 !important;
+    --brand-2: #22c3d6 !important;
+    --brand-soft: #e3effd !important;
+    color-scheme: light;
   }
-  .cheatsheet-paper .paper-hide {
-    display: none !important;
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .cheatsheet-paper .paper-plain {
-    background: none !important;
-    border: none !important;
-    box-shadow: none !important;
-    padding-left: 0 !important;
-    padding-right: 0 !important;
-  }
-  .cheatsheet-paper .paper-dot {
-    background: #000 !important;
-  }
-  .cheatsheet-paper,
-  .cheatsheet-paper * {
-    color: #000 !important;
-  }
-}
-:root.sheet-measuring .cheatsheet-paper section {
-  border: none !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-}
-:root.sheet-measuring .cheatsheet-paper .paper-hide {
-  display: none !important;
-}
-:root.sheet-measuring .cheatsheet-paper .paper-plain {
-  border: none !important;
-  padding-left: 0 !important;
-  padding-right: 0 !important;
 }
