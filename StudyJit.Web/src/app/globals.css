@@ -46,6 +46,22 @@
   color-scheme: light;
 }
 
+/*
+ * sheet: a size-limited cheat sheet laid out for its paper: when printing, and while the page measures how big the type
+ * can be for the sheet to fit (CheatSheet.tsx puts sheet-measuring on <html> for that moment). Two classes deep, so it
+ * wins over the screen's responsive columns.
+ */
+@custom-variant sheet {
+  @media print {
+    :root & {
+      @slot;
+    }
+  }
+  :root.sheet-measuring & {
+    @slot;
+  }
+}
+
 /* Tailwind's dark: styles follow the same rule. */
 @custom-variant dark {
   @media (prefers-color-scheme: dark) {

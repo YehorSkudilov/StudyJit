@@ -258,6 +258,8 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
                     if (response["status"]?.GetValue<string>() is { } status && status != "completed")
                         throw new QuizGenerationException("The AI didn't finish the quiz. Try fewer questions or smaller files.");
                     var json = JsonNode.Parse(OutputText(response)) ?? throw new QuizGenerationException("The AI gave an empty answer. Please try again.");
+                    if (groups[i].Contains(QuizPart.CheatSheet))
+                        await KeepToBudgetAsync(json, source, failFast.Token);
                     lock (gate)
                         finished[i] = true;
                     Count(true);
@@ -551,6 +553,48 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
             text.AppendLine().AppendLine($"--- {name} ---").AppendLine(content);
         return text.ToString();
     }
+
+    /// <summary>How far over its word budget a size-limited cheat sheet may come back before it's shortened.</summary>
+    const double BudgetSlack = 1.1;
+
+    const string CondenseInstructions = """
+        You shorten a student's exam cheat sheet (Markdown) so it fits the paper they may bring into the exam. Keep its
+        structure, order, headings and Markdown conventions exactly ("## " sections, "- **Term**: meaning" lines,
+        `backticks`, fenced code, numbered steps). Cut, in this order: anything a student who studied would know anyway,
+        repetition, prose (turn it into terse fragments with symbols and abbreviations), then the weakest examples. Keep
+        every formula, exact syntax, rule, definition that is easy to confuse, and common mistake for as long as you can;
+        drop a whole minor topic before you make a major one unreadable. Add nothing new and change no facts.
+        """;
+
+    /// <summary>
+    /// The AI often overshoots a size-limited cheat sheet's word budget (most of all on an exam spanning many sets). One
+    /// that comes back well over it is sent back once to be cut down, so it prints at a readable size.
+    /// </summary>
+    async Task KeepToBudgetAsync(JsonNode json, QuizSource source, CancellationToken ct)
+    {
+        if (Data.CheatSheetSize.Limit(source.CheatSheetSize) is not var (page, typed, handwritten))
+            return;
+        var budget = source.CheatSheetHandwritten ? handwritten : typed;
+        var sheet = json["cheat_sheet"]?.GetValue<string>() ?? "";
+        var words = WordCount(sheet);
+        if (words <= budget * BudgetSlack)
+            return;
+        log.LogInformation("Cheat sheet came back at {Words} words for a {Budget}-word budget; shortening it.", words, budget);
+        var input = $"""
+            It must fit on {page}, {(source.CheatSheetHandwritten ? "copied out by hand" : "printed in small type")}. It is
+            {words} words; cut it to at most {budget * 95 / 100} words, code and formulas included.
+
+            {sheet}
+            """;
+        var result = await CompleteJsonAsync(CondenseInstructions, input, "cheat_sheet",
+            SchemaObject(new() { ["cheat_sheet"] = SchemaString() }), ct);
+        var shorter = result["cheat_sheet"]?.GetValue<string>()?.Trim() ?? "";
+        // Only ever an improvement: a failed or longer rewrite keeps the original.
+        if (shorter.Length > 0 && WordCount(shorter) < words)
+            json["cheat_sheet"] = shorter;
+    }
+
+    static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 
     /// <summary>A set's name cut to a heading label, e.g. "Week 3" from "Week 3: Kotlin basics".</summary>
     static string ShortLabel(string name)

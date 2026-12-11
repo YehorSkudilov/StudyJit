@@ -44,7 +44,7 @@ export default function StudyShell({
           </div>
         )}
       </header>
-      <main className="flex-1 mx-auto w-full max-w-5xl px-4 py-8 sm:py-12">{children}</main>
+      <main className="flex-1 mx-auto w-full max-w-5xl px-4 py-8 sm:py-12 print:max-w-none print:p-0">{children}</main>
     </div>
   );
 }
