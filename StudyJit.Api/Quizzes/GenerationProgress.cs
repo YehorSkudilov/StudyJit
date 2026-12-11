@@ -6,8 +6,8 @@ namespace StudyJit.Api.Quizzes;
 
 /// <summary>
 /// How far a generation has got, for the web app's progress bar. Stages run in this order: reading (uploading the
-/// files), indexing (making them searchable), thinking (before the AI writes anything), then one stage per part it
-/// writes, in the schema's order, and saving.
+/// files), indexing (making them searchable), thinking (before the AI writes anything), writing (the parts, several at
+/// once: see Writing and Done), and saving.
 /// </summary>
 public record GenerationProgressDto(
     string Stage,
@@ -22,7 +22,10 @@ public record GenerationProgressDto(
     [property: JsonPropertyName("cheat_sheet_words")] int CheatSheetWords,
     [property: JsonPropertyName("started_at")] DateTimeOffset StartedAt,
     /// <summary>The parts being written, in order: all of them, or the ones a partial regeneration asked for.</summary>
-    string[] Parts);
+    string[] Parts,
+    /// <summary>The parts the AI is writing right now (several at once) and the ones it has finished.</summary>
+    string[] Writing,
+    string[] Done);
 
 /// <summary>Live progress of the generations running now, kept in memory (it only matters while one runs).</summary>
 public class GenerationProgress(TimeProvider clock)
@@ -43,7 +46,7 @@ public class GenerationProgress(TimeProvider clock)
         _running.TryGetValue(quizId, out var p) ? p with { Percent = Math.Max(p.Percent, Percent(p)) } : null;
 
     public void Start(int quizId, string[]? parts = null) =>
-        _running[quizId] = new("reading", 1, 0, 0, 0, 0, 0, 0, 0, 0, clock.GetUtcNow(), parts ?? QuizPart.All);
+        _running[quizId] = new("reading", 1, 0, 0, 0, 0, 0, 0, 0, 0, clock.GetUtcNow(), parts ?? QuizPart.All, [], []);
 
     public void Finish(int quizId) => _running.TryRemove(quizId, out _);
 
@@ -58,17 +61,15 @@ public class GenerationProgress(TimeProvider clock)
 
     int Percent(GenerationProgressDto p)
     {
-        // Only the parts being written share the bar.
-        var parts = Parts.Where(x => p.Parts.Contains(x.Stage)).ToArray();
-        var part = Array.FindIndex(parts, x => x.Stage == p.Stage);
-        if (part >= 0)
+        if (p.Stage == "writing")
         {
-            var done = parts.Take(part).Sum(x => x.Weight);
-            var (_, weight, typical) = parts[part];
-            // Nobody knows how much the AI will write, so the current part creeps towards full as it grows.
-            var fraction = 1 - Math.Exp(-SizeOf(p, p.Stage) / typical);
+            // The parts are written side by side: each fills its share of the bar, done ones completely, and the ones
+            // being written creep towards full as they grow (nobody knows how much the AI will write).
+            var parts = Parts.Where(x => p.Parts.Contains(x.Stage)).ToArray();
             var total = parts.Sum(x => x.Weight);
-            return WritingStart + (int)((done + weight * fraction) / total * (WritingEnd - WritingStart));
+            var filled = parts.Sum(x => p.Done.Contains(x.Stage) ? x.Weight
+                : p.Writing.Contains(x.Stage) ? x.Weight * (1 - Math.Exp(-SizeOf(p, x.Stage) / x.Typical)) : 0);
+            return WritingStart + (int)(filled / total * (WritingEnd - WritingStart));
         }
         return p.Stage switch
         {

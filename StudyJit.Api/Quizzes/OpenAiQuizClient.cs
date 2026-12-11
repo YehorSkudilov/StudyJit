@@ -195,40 +195,105 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
             }
             report(p => p with { Stage = "thinking" });
 
-            var content = new JsonArray { new JsonObject { ["type"] = "input_text", ["text"] = Request(source, vectorStoreId != null) } };
-            foreach (var (mimeType, bytes) in source.Images)
-                content.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = $"data:{mimeType};base64,{Convert.ToBase64String(bytes)}" });
-
-            var body = new JsonObject
-            {
-                ["model"] = options.Model,
-                ["instructions"] = InstructionsFor(source.Parts),
-                ["input"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = content } },
-                ["text"] = new JsonObject
-                {
-                    ["format"] = new JsonObject { ["type"] = "json_schema", ["name"] = "quiz", ["strict"] = true, ["schema"] = Schema(source.Parts) },
-                },
-            };
-            if (vectorStoreId != null)
-                body["tools"] = new JsonArray { new JsonObject { ["type"] = "file_search", ["vector_store_ids"] = new JsonArray(vectorStoreId) } };
-            if (!string.IsNullOrWhiteSpace(options.ReasoningEffort))
-                body["reasoning"] = new JsonObject { ["effort"] = options.ReasoningEffort };
-
-            // The answer streams in; what's arrived so far is counted for the progress bar, a couple of times a second.
-            var written = new System.Text.StringBuilder();
+            // One request per group of parts, all at once: the AI writes at a fixed speed, so a generation takes about
+            // as long as its longest part instead of all of them end to end. Every request shares the same instructions
+            // and material up front (so OpenAI's prompt cache can reuse it) and ends by naming its own parts.
+            var instructions = InstructionsFor(source.Parts);
+            var request = Request(source, vectorStoreId != null);
+            var groups = PartGroups.Select(g => g.Where(source.Parts.Contains).ToArray()).Where(g => g.Length > 0).ToArray();
+            var written = groups.Select(_ => new System.Text.StringBuilder()).ToArray();
+            var finished = new bool[groups.Length];
+            var gate = new object();
             var lastCount = System.Diagnostics.Stopwatch.StartNew();
-            var response = await StreamAsync(body, delta =>
+
+            // The progress bar: what each request has written so far, a couple of times a second.
+            void Count(bool force)
             {
-                written.Append(delta);
-                if (lastCount.ElapsedMilliseconds < 500)
-                    return;
-                lastCount.Restart();
-                var so = written.ToString();
-                report(p => Counted(p, so));
-            }, ct);
-            if (response["status"]?.GetValue<string>() is { } status && status != "completed")
-                throw new QuizGenerationException("The AI didn't finish the quiz. Try fewer questions or smaller files.");
-            return Check(OutputText(response), source.Parts);
+                lock (gate)
+                {
+                    if (!force && lastCount.ElapsedMilliseconds < 500)
+                        return;
+                    lastCount.Restart();
+                    var texts = written.Select(w => w.ToString()).ToArray();
+                    var done = groups.Where((_, i) => finished[i]).SelectMany(g => g).ToArray();
+                    var writing = groups.Where((_, i) => !finished[i] && texts[i].Length > 0).SelectMany(g => g).ToArray();
+                    report(p => Counted(p, string.Concat(texts), writing, done));
+                }
+            }
+
+            using var failFast = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            async Task<JsonNode> WriteAsync(int i)
+            {
+                var content = new JsonArray { new JsonObject { ["type"] = "input_text", ["text"] = request } };
+                foreach (var (mimeType, bytes) in source.Images)
+                    content.Add(new JsonObject { ["type"] = "input_image", ["image_url"] = $"data:{mimeType};base64,{Convert.ToBase64String(bytes)}" });
+                if (groups.Length > 1)
+                    content.Add(new JsonObject
+                    {
+                        ["type"] = "input_text",
+                        ["text"] = $"This request writes only: {string.Join(", ", groups[i])}. The other parts are written separately.",
+                    });
+                var body = new JsonObject
+                {
+                    ["model"] = options.Model,
+                    ["instructions"] = instructions,
+                    ["input"] = new JsonArray { new JsonObject { ["role"] = "user", ["content"] = content } },
+                    ["text"] = new JsonObject
+                    {
+                        ["format"] = new JsonObject { ["type"] = "json_schema", ["name"] = "quiz", ["strict"] = true, ["schema"] = Schema(groups[i]) },
+                    },
+                };
+                if (vectorStoreId != null)
+                    body["tools"] = new JsonArray { new JsonObject { ["type"] = "file_search", ["vector_store_ids"] = new JsonArray(vectorStoreId) } };
+                if (!string.IsNullOrWhiteSpace(options.ReasoningEffort))
+                    body["reasoning"] = new JsonObject { ["effort"] = options.ReasoningEffort };
+                try
+                {
+                    var response = await StreamAsync(body, delta =>
+                    {
+                        lock (gate)
+                            written[i].Append(delta);
+                        Count(false);
+                    }, failFast.Token);
+                    if (response["status"]?.GetValue<string>() is { } status && status != "completed")
+                        throw new QuizGenerationException("The AI didn't finish the quiz. Try fewer questions or smaller files.");
+                    var json = JsonNode.Parse(OutputText(response)) ?? throw new QuizGenerationException("The AI gave an empty answer. Please try again.");
+                    lock (gate)
+                        finished[i] = true;
+                    Count(true);
+                    return json;
+                }
+                catch (JsonException e)
+                {
+                    failFast.Cancel();
+                    throw new QuizGenerationException("The AI's answer couldn't be read. Please try again.", e);
+                }
+                catch
+                {
+                    // One part failing fails the generation (nothing is saved), so the others stop rather than run on.
+                    failFast.Cancel();
+                    throw;
+                }
+            }
+
+            var tasks = Enumerable.Range(0, groups.Length).Select(WriteAsync).ToArray();
+            try
+            {
+                await Task.WhenAll(tasks);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Cancelled because another part failed: report that failure, not the cancellation.
+                var failure = tasks.Select(t => t.Exception?.InnerException).FirstOrDefault(e => e is not null and not OperationCanceledException);
+                if (failure is QuizGenerationException)
+                    throw failure;
+                throw new QuizGenerationException("The AI ran into a problem. Please try again.", failure);
+            }
+
+            var merged = new JsonObject();
+            foreach (var part in tasks.Select(t => t.Result.AsObject()).SelectMany(o => o.ToList()))
+                merged[part.Key] = part.Value?.DeepClone();
+            return Check(merged.ToJsonString(), source.Parts);
         }
         finally
         {
@@ -319,26 +384,36 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         return grade with { Score = Math.Clamp(grade.Score, 0, 100), Covered = grade.Covered ?? [], Missed = grade.Missed ?? [] };
     }
 
-    /// <summary>The JSON's parts, in the order the schema has the AI write them.</summary>
-    static readonly string[] PartKeys = ["questions", "true_false", "short_answers", "written_answers", "summary", "terms", "cheat_sheet"];
+    /// <summary>
+    /// The parts written together in one request. Each runs alongside the others; the questions, the biggest part, get
+    /// a request to themselves, while the short study guide and terms share one.
+    /// </summary>
+    static readonly string[][] PartGroups =
+    [
+        [QuizPart.Questions], [QuizPart.CheatSheet], [QuizPart.TrueFalse], [QuizPart.ShortAnswers], [QuizPart.WrittenAnswers],
+        [QuizPart.Summary, QuizPart.Terms],
+    ];
 
     /// <summary>
-    /// Which part the AI is writing and how many items each has so far, read off the partial JSON. Each item ends in a
-    /// field no other part has (quotes inside text arrive escaped, so they can't be mistaken for keys).
+    /// How many items each part has so far, read off the requests' partial JSON (together), and which parts are being
+    /// written and which are done. Each item ends in a field no other part has (quotes inside text arrive escaped, so
+    /// they can't be mistaken for keys).
     /// </summary>
-    static GenerationProgressDto Counted(GenerationProgressDto p, string json)
+    static GenerationProgressDto Counted(GenerationProgressDto p, string json, string[] writing, string[] done)
     {
-        var stage = PartKeys.LastOrDefault(k => json.Contains($"\"{k}\":", StringComparison.Ordinal)) ?? "thinking";
         var sheet = json.IndexOf("\"cheat_sheet\":", StringComparison.Ordinal);
+        var sheetEnd = sheet < 0 ? -1 : json.IndexOf("\"}", sheet, StringComparison.Ordinal);
         return p with
         {
-            Stage = stage,
+            Stage = writing.Length > 0 || done.Length > 0 ? "writing" : "thinking",
+            Writing = writing,
+            Done = done,
             Questions = Occurrences(json, "\"correct\":"),
             Statements = Occurrences(json, "\"is_true\":"),
             ShortAnswers = Occurrences(json, "\"answer\":"),
             WrittenAnswers = Occurrences(json, "\"model_answer\":"),
             Terms = Occurrences(json, "\"definition\":"),
-            CheatSheetWords = sheet < 0 ? 0 : json.AsSpan(sheet).Count(' '),
+            CheatSheetWords = sheet < 0 ? 0 : json.AsSpan(sheet, (sheetEnd < 0 ? json.Length : sheetEnd) - sheet).Count(' '),
         };
     }
 
@@ -351,6 +426,41 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
     }
 
     /// <summary>Sends a Responses API request as a stream, passing on the text as it's written; returns the finished response.</summary>
+    /// <summary>Tries before giving up when OpenAI is rate-limiting or briefly down.</summary>
+    const int MaxAttempts = 4;
+
+    /// <summary>
+    /// Starts a streamed request. A 429 (rate limit) or 5xx is retried after the wait OpenAI asks for (Retry-After) or
+    /// a growing pause, as several parts run at once and can briefly go over the account's limits together.
+    /// </summary>
+    async Task<HttpResponseMessage> SendWithRetriesAsync(JsonObject body, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(options.BaseUrl), "responses")) { Content = JsonContent(body) };
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
+            var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (response.IsSuccessStatusCode)
+                return response;
+            var status = (int)response.StatusCode;
+            var text = await response.Content.ReadAsStringAsync(ct);
+            // Out of quota isn't something waiting fixes.
+            var retry = (status == 429 && !text.Contains("insufficient_quota", StringComparison.Ordinal)) || status >= 500;
+            if (!retry || attempt >= MaxAttempts)
+            {
+                using (response)
+                    throw Refused(HttpMethod.Post, "responses", response, text);
+            }
+            var wait = response.Headers.RetryAfter?.Delta
+                ?? (response.Headers.RetryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : (TimeSpan?)null)
+                ?? TimeSpan.FromSeconds(5 * Math.Pow(2, attempt - 1));
+            wait = TimeSpan.FromSeconds(Math.Clamp(wait.TotalSeconds, 1, 60));
+            log.LogInformation("OpenAI answered {Status}; trying again in {Seconds}s (attempt {Attempt} of {Max}).", status, wait.TotalSeconds, attempt + 1, MaxAttempts);
+            response.Dispose();
+            await Task.Delay(wait, ct);
+        }
+    }
+
     async Task<JsonNode> StreamAsync(JsonObject body, Action<string> onText, CancellationToken ct)
     {
         body["stream"] = true;
@@ -358,11 +468,7 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         timeout.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
         try
         {
-            using var message = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(options.BaseUrl), "responses")) { Content = JsonContent(body) };
-            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
-            using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            if (!response.IsSuccessStatusCode)
-                throw Refused(HttpMethod.Post, "responses", response, await response.Content.ReadAsStringAsync(timeout.Token));
+            using var response = await SendWithRetriesAsync(body, timeout.Token);
             using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(timeout.Token));
             while (await reader.ReadLineAsync(timeout.Token) is { } line)
             {

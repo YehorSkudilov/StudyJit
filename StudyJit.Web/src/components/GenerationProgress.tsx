@@ -19,6 +19,9 @@ export interface GenerationProgressInfo {
   started_at: string;
   /** The parts being written: all of them, or the ones a partial regeneration asked for. */
   parts?: string[];
+  /** The parts being written right now (several at once) and those finished. */
+  writing?: string[];
+  done?: string[];
 }
 
 interface Step {
@@ -51,11 +54,39 @@ const visibleSteps = (p: GenerationProgressInfo) =>
       (fixedStages.includes(s.stage) || !p.parts || p.parts.includes(s.stage))
   );
 
+const partStages = new Set(steps.map((s) => s.stage).filter((s) => !fixedStages.includes(s)));
+
 const labelOf = (p: GenerationProgressInfo) => {
+  if (p.stage === "writing") {
+    const writing = steps.filter((s) => p.writing?.includes(s.stage));
+    if (writing.length === 1) return `Writing ${writing[0].label.toLowerCase()}${writing[0].count ? ` · ${writing[0].count(p)}` : ""}`;
+    if (writing.length > 1) return `Writing ${writing.length} parts at once`;
+    return "Finishing up";
+  }
   const step = steps.find((s) => s.stage === p.stage);
   if (!step) return "Working…";
   return step.count && p.stage !== "reading" ? `Writing ${step.label.toLowerCase()} · ${step.count(p)}` : step.label;
 };
+
+/** Where one step stands: the parts are written side by side, so each has its own state. */
+function stateOf(step: Step, p: GenerationProgressInfo, shown: Step[]): "done" | "active" | "todo" {
+  const order = ["reading", "indexing", "thinking", "writing", "saving"];
+  const now = order.indexOf(p.stage);
+  if (partStages.has(step.stage)) {
+    if (p.stage === "saving" || p.done?.includes(step.stage)) return "done";
+    if (p.writing?.includes(step.stage)) return "active";
+    // An older server reports one part at a time, as the stage.
+    if (now < 0) {
+      const at = shown.findIndex((s) => s.stage === p.stage);
+      const i = shown.indexOf(step);
+      return i < at ? "done" : i === at ? "active" : "todo";
+    }
+    return "todo";
+  }
+  const mine = order.indexOf(step.stage);
+  if (now < 0) return mine < order.indexOf("writing") ? "done" : "todo";
+  return mine < now ? "done" : mine === now ? "active" : "todo";
+}
 
 function useElapsed(since?: string) {
   const [now, setNow] = useState(() => Date.now());
@@ -120,7 +151,6 @@ export default function GenerationProgress({
   }
 
   const shown = visibleSteps(progress);
-  const current = shown.findIndex((s) => s.stage === progress.stage);
 
   return (
     <div className="flex flex-col gap-2">
@@ -136,8 +166,8 @@ export default function GenerationProgress({
       <Bar percent={progress.percent} />
       {!compact && (
         <ol className="mt-2 grid gap-x-6 gap-y-1.5 sm:grid-cols-2 text-sm">
-          {shown.map((s, i) => {
-            const state = i < current ? "done" : i === current ? "active" : "todo";
+          {shown.map((s) => {
+            const state = stateOf(s, progress, shown);
             const count = s.count && state !== "todo" && s.stage !== "summary" ? s.count(progress) : null;
             return (
               <li key={s.stage} className={`flex items-center gap-2.5 ${state === "todo" ? "text-muted/70" : ""}`}>
