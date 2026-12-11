@@ -270,3 +270,47 @@ body {
   scrollbar-width: thin;
   scrollbar-color: rgba(107, 114, 128, 0.35) transparent;
 }
+
+/*
+ * A printed cheat sheet is only its content, in black on white: the cards lose their borders, shadows and colour
+ * bars, and highlights, code chips, term pills and step badges become plain bold or monospace text. Also while the
+ * page measures how it fits its paper (sheet-measuring), so the measuring matches the print.
+ */
+@media print {
+  .cheatsheet-paper section {
+    border: none !important;
+    box-shadow: none !important;
+    background: none !important;
+    border-radius: 0 !important;
+  }
+  .cheatsheet-paper .paper-hide {
+    display: none !important;
+  }
+  .cheatsheet-paper .paper-plain {
+    background: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  .cheatsheet-paper .paper-dot {
+    background: #000 !important;
+  }
+  .cheatsheet-paper,
+  .cheatsheet-paper * {
+    color: #000 !important;
+  }
+}
+:root.sheet-measuring .cheatsheet-paper section {
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+:root.sheet-measuring .cheatsheet-paper .paper-hide {
+  display: none !important;
+}
+:root.sheet-measuring .cheatsheet-paper .paper-plain {
+  border: none !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
