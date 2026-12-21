@@ -1,9 +1,9 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFrameworks>net10.0-android</TargetFrameworks>
-		<TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('linux'))">$(TargetFrameworks);net10.0-ios;net10.0-maccatalyst</TargetFrameworks>
-		<TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('windows'))">$(TargetFrameworks);net10.0-windows10.0.19041.0</TargetFrameworks>
+		<TargetFrameworks>net11.0-android</TargetFrameworks>
+		<TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('linux'))">$(TargetFrameworks);net11.0-ios;net11.0-maccatalyst</TargetFrameworks>
+		<TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('windows'))">$(TargetFrameworks);net11.0-windows10.0.19041.0</TargetFrameworks>
 
 		<!-- Mac Catalyst's Release builds both maccatalyst-x64 and maccatalyst-arm64, which the Mac App Store requires. -->
 
@@ -80,14 +80,53 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.Maui.Controls" Version="10.0.110" />
-		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.13" />
+		<PackageReference Include="Microsoft.Maui.Controls" Version="11.0.20" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.1" />
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
 		<!-- The study guide and cheat sheet are Markdown, shown as HTML (Src/Services/MarkdownHtml.cs). -->
 		<PackageReference Include="Markdig" Version="1.4.0" />
 		<!-- The database on the device that keeps everything for studying offline (Src/Services/Offline/LocalStore.cs). -->
-		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.13" />
+		<PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
 	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetPlatformIdentifier)' == 'android'">
+		<!-- Play services brings newer AndroidX libraries than MAUI asks for, but not their -ktx packages, so both versions
+		     of some classes end up in the app ("Type ... is defined multiple times"). Lifted to match, as in Gym Book. -->
+		<PackageReference Include="Xamarin.AndroidX.Activity.Ktx" Version="1.13.0.1" />
+		<PackageReference Include="Xamarin.AndroidX.Fragment.Ktx" Version="1.9.1" />
+		<PackageReference Include="Xamarin.AndroidX.Lifecycle.LiveData" Version="2.11.1" />
+		<PackageReference Include="Xamarin.AndroidX.Lifecycle.LiveData.Core.Ktx" Version="2.11.1" />
+		<PackageReference Include="Xamarin.AndroidX.Lifecycle.Process" Version="2.11.1" />
+		<!-- AdMob brings Lifecycle 2.11.1, but MAUI brings these at 2.11.0.1, which ask for 2.11.0.x exactly (NU1608). -->
+		<PackageReference Include="Xamarin.AndroidX.Lifecycle.Runtime.Ktx" Version="2.11.1" />
+		<PackageReference Include="Xamarin.AndroidX.Lifecycle.ViewModel.Ktx" Version="2.11.1" />
+		<PackageReference Include="Xamarin.AndroidX.Lifecycle.ViewModelSavedState" Version="2.11.1" />
+		<PackageReference Include="Xamarin.AndroidX.Lifecycle.Service" Version="2.11.1" />
+		<!-- MAUI 11 brings Tracing 2.0.3 but Tracing.Ktx 2.0.1, which asks for Tracing 2.0.1 exactly (NU1608). -->
+		<PackageReference Include="Xamarin.AndroidX.Tracing.Tracing.Ktx" Version="2.0.5" />
+		<PackageReference Include="Xamarin.AndroidX.Collection.Ktx" Version="1.7.0" />
+		<!-- StudyJit Pro through Google Play (Platforms/Android/PlayBillingStore.cs), as in Gym Book. -->
+		<PackageReference Include="Xamarin.Android.Google.BillingClient" Version="9.1.0.2" />
+		<!-- Ads for people without Pro (Platforms/Android/AndroidAds.cs): Google AdMob, and Google's consent form (UMP). -->
+		<PackageReference Include="Xamarin.GooglePlayServices.Ads" Version="125.5.0.1" />
+		<PackageReference Include="Xamarin.Google.UserMessagingPlatform" Version="4.0.0.5" />
+	</ItemGroup>
+
+	<!-- StudyJit's Android app in AdMob (AndroidManifest.xml's ${admobAppId}): -p:AdMobAndroidAppId, an
+	     ADMOB_ANDROID_APP_ID environment variable (the Publish App workflow sets it from the variable of the same name), or
+	     ADMOB_ANDROID_APP_ID in StudyJit/.env. Unset: Google's sample app id, so the AdMob SDK doesn't stop the app at
+	     launch; no ad is asked for until the web admin turns ads on with ad units, which only fill under the real app id. -->
+	<PropertyGroup>
+		<AdMobAndroidAppId Condition="'$(AdMobAndroidAppId)' == ''">$(ADMOB_ANDROID_APP_ID)</AdMobAndroidAppId>
+		<AdMobAndroidAppId Condition="'$(AdMobAndroidAppId)' == '' and Exists('$(MSBuildProjectDirectory)\.env')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\.env')), '(?m)^ADMOB_ANDROID_APP_ID=(.*?)\r?$').Groups[1].Value)</AdMobAndroidAppId>
+		<AdMobAndroidAppId Condition="'$(AdMobAndroidAppId)' == ''">ca-app-pub-3940256099942544~3347511713</AdMobAndroidAppId>
+		<AndroidManifestPlaceholders>admobAppId=$(AdMobAndroidAppId)</AndroidManifestPlaceholders>
+	</PropertyGroup>
+
+	<!-- Java tools (R8, D8) get 4 GB instead of .NET's default 1 GB: the AdMob SDK brings ~30 Java libraries. -->
+	<PropertyGroup Condition="$(TargetFramework.Contains('-android'))">
+		<JavaMaximumHeapSize>4G</JavaMaximumHeapSize>
+	</PropertyGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\..\AppSkeleton\AppSkeleton\AppSkeleton.csproj" />

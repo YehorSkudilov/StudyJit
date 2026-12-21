@@ -28,6 +28,20 @@
             </Grid>
         </Border>
 
+        <!-- StudyJit Pro, while there is any (the web admin's switch) -->
+        <Border Style="{StaticResource Card}" IsVisible="{Binding ShowPro}">
+            <Border.GestureRecognizers>
+                <TapGestureRecognizer Command="{Binding OpenProCommand}" />
+            </Border.GestureRecognizers>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="14">
+                <VerticalStackLayout VerticalOptions="Center" Spacing="2">
+                    <Label Text="StudyJit Pro" Style="{StaticResource H3}" />
+                    <Label Text="{Binding ProText}" Style="{StaticResource Caption}" />
+                </VerticalStackLayout>
+                <Image Grid.Column="1" Style="{StaticResource Chevron}" />
+            </Grid>
+        </Border>
+
         <Label Text="ACCOUNT" Style="{StaticResource Overline}" Margin="4,0" />
         <Border Style="{StaticResource Card}" Padding="0">
             <VerticalStackLayout>
@@ -36,6 +50,14 @@
                         <TapGestureRecognizer Command="{Binding EditAccountCommand}" />
                     </Grid.GestureRecognizers>
                     <Label Text="Name, email and password" VerticalOptions="Center" />
+                    <Image Grid.Column="2" Style="{StaticResource Chevron}" />
+                </Grid>
+                <BoxView Style="{StaticResource Divider}" IsVisible="{Binding ShowAdChoices}" />
+                <Grid Style="{StaticResource Row}" IsVisible="{Binding ShowAdChoices}">
+                    <Grid.GestureRecognizers>
+                        <TapGestureRecognizer Command="{Binding AdChoicesCommand}" />
+                    </Grid.GestureRecognizers>
+                    <Label Text="Ad privacy choices" VerticalOptions="Center" />
                     <Image Grid.Column="2" Style="{StaticResource Chevron}" />
                 </Grid>
             </VerticalStackLayout>

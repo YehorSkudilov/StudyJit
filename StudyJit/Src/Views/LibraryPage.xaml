@@ -4,6 +4,7 @@
     xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
     xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
     xmlns:views="clr-namespace:StudyJit.Views"
+    xmlns:controls="clr-namespace:StudyJit.Controls"
     xmlns:vm="clr-namespace:StudyJit.ViewModels"
     x:DataType="vm:LibraryViewModel">
 
@@ -53,5 +54,8 @@
                 </DataTemplate>
             </BindableLayout.ItemTemplate>
         </VerticalStackLayout>
+
+        <!-- An ad for people without Pro, or a card offering Pro when no ad can be shown (Controls/AdCard.cs) -->
+        <controls:AdCard />
     </VerticalStackLayout>
 </views:TabView>

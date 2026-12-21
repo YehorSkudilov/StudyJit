@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<views:BasePage
+    x:Class="StudyJit.Views.ProPage"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    xmlns:views="clr-namespace:StudyJit.Views"
+    xmlns:vm="clr-namespace:StudyJit.ViewModels"
+    x:DataType="vm:ProViewModel"
+    Title="StudyJit Pro">
+
+    <!-- Settings › Premium (see ProViewModel): only reachable while subscriptions are on. -->
+    <ScrollView>
+        <VerticalStackLayout Padding="12,8,12,30" Spacing="10">
+
+            <!-- Status -->
+            <Border Style="{StaticResource Card}">
+                <VerticalStackLayout Spacing="8">
+                    <Label Text="{Binding Name}" Style="{StaticResource Title}" FontSize="24" />
+                    <HorizontalStackLayout Spacing="8">
+                        <Border Style="{StaticResource Pill}" BackgroundColor="{StaticResource AccentSoft}" IsVisible="{Binding IsActive}">
+                            <Label Text="{Binding StatusText}" FontFamily="OpenSansSemibold" FontSize="13" TextColor="{StaticResource Accent}" />
+                        </Border>
+                        <Border Style="{StaticResource Pill}" IsVisible="{Binding IsActive, Converter={StaticResource Not}}">
+                            <Label Text="{Binding StatusText}" FontFamily="OpenSansSemibold" FontSize="13" />
+                        </Border>
+                    </HorizontalStackLayout>
+                    <Label Text="{Binding DetailText}" Style="{StaticResource Caption}" IsVisible="{Binding HasDetail}" />
+                    <Label IsVisible="{Binding FreeForEveryone}" Style="{StaticResource Caption}"
+                           Text="Pro is free for everyone right now. Subscribe to keep it when that ends." />
+                    <Label Text="{Binding FreeLeftText}" Style="{StaticResource Caption}" IsVisible="{Binding HasFreeLeft}" />
+                    <Button Text="Manage subscription" Style="{StaticResource SecondaryButton}" Command="{Binding ManageCommand}" IsVisible="{Binding CanManage}" />
+                </VerticalStackLayout>
+            </Border>
+
+            <!-- Free | Pro: the same rows for both, a check where the plan has it and a red cross where it doesn't -->
+            <Label Text="WHAT'S INCLUDED" Style="{StaticResource Overline}" Margin="8,10,0,0" />
+            <Border Style="{StaticResource Card}">
+                <VerticalStackLayout Spacing="10">
+                    <Grid ColumnDefinitions="*,56,68" ColumnSpacing="8">
+                        <Label Grid.Column="1" Text="Free" Style="{StaticResource Caption}" FontFamily="OpenSansSemibold" HorizontalOptions="Center" />
+                        <Label Grid.Column="2" Text="Pro" Style="{StaticResource Caption}" FontFamily="OpenSansSemibold" HorizontalOptions="Center" />
+                    </Grid>
+                    <VerticalStackLayout Spacing="10" BindableLayout.ItemsSource="{Binding Features}">
+                        <BindableLayout.ItemTemplate>
+                            <DataTemplate x:DataType="vm:FeatureRow">
+                                <Grid ColumnDefinitions="*,56,68" ColumnSpacing="8">
+                                    <Label Text="{Binding Text}" FontSize="14" VerticalOptions="Center" />
+                                    <Path Grid.Column="1" Data="M4,12 L9,17 L20,6" Stroke="{StaticResource Accent}" StrokeThickness="2.5"
+                                          StrokeLineCap="Round" StrokeLineJoin="Round" WidthRequest="22" HeightRequest="22"
+                                          HorizontalOptions="Center" VerticalOptions="Center" IsVisible="{Binding Free}" />
+                                    <Path Grid.Column="1" Data="M6,6 L18,18 M18,6 L6,18" Stroke="{StaticResource Danger}" StrokeThickness="2.5"
+                                          StrokeLineCap="Round" WidthRequest="22" HeightRequest="22"
+                                          HorizontalOptions="Center" VerticalOptions="Center" IsVisible="{Binding NotFree}" />
+                                    <Path Grid.Column="2" Data="M4,12 L9,17 L20,6" Stroke="{StaticResource Accent}" StrokeThickness="2.5"
+                                          StrokeLineCap="Round" StrokeLineJoin="Round" WidthRequest="22" HeightRequest="22"
+                                          HorizontalOptions="Center" VerticalOptions="Center" />
+                                </Grid>
+                            </DataTemplate>
+                        </BindableLayout.ItemTemplate>
+                    </VerticalStackLayout>
+                </VerticalStackLayout>
+            </Border>
+
+            <!-- The plans, yearly first -->
+            <VerticalStackLayout Spacing="10" IsVisible="{Binding ShowPlans}" BindableLayout.ItemsSource="{Binding Plans}">
+                <BindableLayout.ItemTemplate>
+                    <DataTemplate x:DataType="vm:PlanCard">
+                        <Border Style="{StaticResource Card}" Stroke="{StaticResource Accent}">
+                            <Border.Triggers>
+                                <DataTrigger TargetType="Border" Binding="{Binding IsYearly}" Value="True">
+                                    <Setter Property="StrokeThickness" Value="1.5" />
+                                </DataTrigger>
+                            </Border.Triggers>
+                            <VerticalStackLayout Spacing="4">
+                                <HorizontalStackLayout Spacing="8">
+                                    <Label Text="{Binding Title}" FontFamily="OpenSansSemibold" FontSize="15" VerticalOptions="Center" />
+                                    <Border Style="{StaticResource Pill}" BackgroundColor="{StaticResource AccentSoft}" Padding="8,2"
+                                            IsVisible="{Binding HasBadge}" VerticalOptions="Center">
+                                        <Label Text="{Binding Badge}" FontFamily="OpenSansSemibold" FontSize="11" TextColor="{StaticResource Accent}" />
+                                    </Border>
+                                </HorizontalStackLayout>
+                                <!-- The billed price is the most prominent text (App Store guideline 3.1.2) -->
+                                <Label Text="{Binding Price}" FontFamily="OpenSansSemibold" FontSize="22" />
+                                <Label Text="{Binding Trial}" Style="{StaticResource Caption}" IsVisible="{Binding HasTrial}" />
+                                <Button Text="{Binding ButtonText}" Style="{StaticResource PrimaryButton}" Command="{Binding BuyCommand}" Margin="0,8,0,0" />
+                            </VerticalStackLayout>
+                        </Border>
+                    </DataTemplate>
+                </BindableLayout.ItemTemplate>
+            </VerticalStackLayout>
+            <ActivityIndicator IsRunning="{Binding Busy}" IsVisible="{Binding Busy}" Color="{StaticResource Accent}" />
+            <Label IsVisible="{Binding PlansMissing}" Style="{StaticResource Caption}" HorizontalTextAlignment="Center"
+                   Text="The plans couldn't be loaded from the store right now. Check your connection and try again later." />
+            <Button Text="Restore purchases" Style="{StaticResource GhostButton}" Command="{Binding RestoreCommand}" IsVisible="{Binding CanRestore}" HorizontalOptions="Center" />
+
+            <!-- The auto-renewal terms and the links Apple asks for -->
+            <Label Text="{Binding FinePrint}" Style="{StaticResource Caption}" FontSize="12" Margin="4,6,4,0" />
+            <HorizontalStackLayout Spacing="18" HorizontalOptions="Center">
+                <Label Text="Terms of Use" Style="{StaticResource Caption}" FontSize="12" TextDecorations="Underline">
+                    <Label.GestureRecognizers><TapGestureRecognizer Command="{Binding TermsCommand}" /></Label.GestureRecognizers>
+                </Label>
+            </HorizontalStackLayout>
+        </VerticalStackLayout>
+    </ScrollView>
+</views:BasePage>

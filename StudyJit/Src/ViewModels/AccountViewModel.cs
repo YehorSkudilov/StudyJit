@@ -6,7 +6,10 @@ using StudyJit.Services.Offline;
 
 namespace StudyJit.ViewModels;
 
-/// <summary>Profile › Account: name, email and bio, and changing the password (which signs out other devices).</summary>
+/// <summary>
+/// Profile › Account: name, email and bio, changing the password (which signs out other devices), and deleting the
+/// account (the stores require it in the app).
+/// </summary>
 public partial class AccountViewModel(ApiClient api, StudyData data, AuthSession session, DialogService dialogs) : BaseViewModel
 {
     bool _loaded;
@@ -69,6 +72,39 @@ public partial class AccountViewModel(ApiClient api, StudyData data, AuthSession
         catch (Exception e)
         {
             await dialogs.Error(e, "Couldn't save");
+        }
+        finally
+        {
+            IsSaving = false;
+        }
+    }
+
+    [RelayCommand]
+    async Task DeleteAccount()
+    {
+        if (!await dialogs.Confirm("Delete your account?",
+                "This permanently deletes your account, your courses, study sets, files and practice history, on every device. " +
+                "It can't be undone. A StudyJit Pro subscription bought in a store isn't cancelled by this: cancel it in the store.",
+                "Continue", "Cancel"))
+            return;
+        var typed = await dialogs.Prompt("Type DELETE to confirm", "Your account and everything in it is deleted for good.", "Delete account",
+            placeholder: "DELETE");
+        if (typed == null)
+            return;
+        if (!string.Equals(typed.Trim(), "DELETE", StringComparison.OrdinalIgnoreCase))
+        {
+            await dialogs.Alert("Not deleted", "The confirmation didn't match, so nothing was deleted.");
+            return;
+        }
+        IsSaving = true;
+        try
+        {
+            // Signs out here too, which brings back the sign-in sheet.
+            await api.DeleteAccountAsync();
+        }
+        catch (Exception e)
+        {
+            await dialogs.Error(e, "Couldn't delete the account");
         }
         finally
         {

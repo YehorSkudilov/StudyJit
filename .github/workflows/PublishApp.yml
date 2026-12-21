@@ -9,6 +9,8 @@ env:
   PROJECT_PATH: StudyJit/StudyJit/StudyJit.csproj
   VERSION_BUMP_PROJECT_PATH: StudyJit/StudyJit.csproj
   PACKAGE_NAME: com.yehorskudilov.studyjit
+  # StudyJit's Android app in AdMob (the csproj's AdMobAndroidAppId): unset, Google's sample id, and no ads fill.
+  ADMOB_ANDROID_APP_ID: ${{ vars.ADMOB_ANDROID_APP_ID }}
 
 on:
   workflow_dispatch:
@@ -217,24 +219,16 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
-      # The runner's Visual Studio usually has MAUI already. Any `dotnet workload install` also reinstalls every
-      # workload Visual Studio registered (iOS, Mac Catalyst, wasm...), several minutes, so only install when it's
-      # really missing. Visual Studio registers MAUI for Android as "android" next to a "maui-*" workload (which
-      # brings the shared MAUI SDK), never as "maui-android", so either counts.
-      - name: Install MAUI Android workload
+      # Every workload the project needs, for this SDK and in its current release (as in My Recipe Book): `workload
+      # restore` installs what's missing. The runner's Visual Studio has MAUI for an older .NET only, which `dotnet
+      # workload list` still shows, and --skip-manifest-update would install the versions SDK 11.0.100 shipped with.
+      - name: Install MAUI workloads
         shell: pwsh
         run: |
-          $workloads = dotnet workload list | Out-String
-          Write-Host $workloads
-          $hasMauiAndroid = $workloads -match '(?m)^\s*maui-android\s'
-          $hasAndroidAndMaui = ($workloads -match '(?m)^\s*android\s') -and ($workloads -match '(?m)^\s*maui(-\w+)?\s')
-          if ($hasMauiAndroid -or $hasAndroidAndMaui) {
-            Write-Host "MAUI for Android already installed"
-          } else {
-            dotnet workload install maui-android --skip-manifest-update
-          }
+          dotnet workload restore "${{ env.PROJECT_PATH }}"
+          dotnet workload list
 
       # =========================
       # KEYSTORE
@@ -263,7 +257,7 @@ jobs:
         run: |
           dotnet publish "${{ env.PROJECT_PATH }}" `
             -c Release `
-            -f net10.0-android `
+            -f net11.0-android `
             /p:AndroidPackageFormat=aab `
             /p:AndroidBuildApk=true `
             /p:AndroidKeyStore=true `
@@ -390,19 +384,16 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
-      # The runner's Visual Studio usually has MAUI already. Any `dotnet workload install` also reinstalls every
-      # workload Visual Studio registered (iOS, Mac Catalyst, Android...), so only install when it's really missing.
-      - name: Install MAUI Windows workload
+      # Every workload the project needs, for this SDK and in its current release (as in My Recipe Book): `workload
+      # restore` installs what's missing. The runner's Visual Studio has MAUI for an older .NET only, which `dotnet
+      # workload list` still shows, and --skip-manifest-update would install the versions SDK 11.0.100 shipped with.
+      - name: Install MAUI workloads
         shell: pwsh
         run: |
+          dotnet workload restore "${{ env.PROJECT_PATH }}"
           dotnet workload list
-          if (dotnet workload list | Select-String -Pattern '^\s*maui-windows\s' -Quiet) {
-            Write-Host "maui-windows already installed"
-          } else {
-            dotnet workload install maui-windows --skip-manifest-update
-          }
 
       # =========================
       # PACKAGE IDENTITY
@@ -445,7 +436,7 @@ jobs:
         run: |
           dotnet publish "${{ env.PROJECT_PATH }}" `
             -c Release `
-            -f net10.0-windows10.0.19041.0 `
+            -f net11.0-windows10.0.19041.0 `
             /p:RuntimeIdentifierOverride=win-x64 `
             /p:WindowsPackageType=MSIX `
             /p:GenerateAppxPackageOnBuild=true `
@@ -551,10 +542,10 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       # All of MAUI, not just iOS: restore evaluates every target framework in the csproj (android, ios, maccatalyst),
-      # even when publishing only net10.0-ios, and fails if any of their workloads is missing.
+      # even when publishing only net11.0-ios, and fails if any of their workloads is missing.
       - name: Install MAUI workloads
         run: dotnet workload install maui
 
@@ -630,7 +621,7 @@ jobs:
         run: |
           dotnet publish "${{ env.PROJECT_PATH }}" \
             -c Release \
-            -f net10.0-ios \
+            -f net11.0-ios \
             -r ios-arm64 \
             "-p:CodesignKey=${{ steps.signing.outputs.identity }}" \
             "-p:CodesignProvision=${{ steps.signing.outputs.profile }}" \
@@ -740,7 +731,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       # All of MAUI: restore evaluates every target framework in the csproj, even when publishing only Mac Catalyst.
       - name: Install MAUI workloads
@@ -836,7 +827,7 @@ jobs:
         run: |
           dotnet publish "${{ env.PROJECT_PATH }}" \
             -c Release \
-            -f net10.0-maccatalyst \
+            -f net11.0-maccatalyst \
             -p:CreatePackage=true \
             -p:EnableCodeSigning=true \
             -p:EnablePackageSigning=true \

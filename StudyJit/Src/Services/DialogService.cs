@@ -31,7 +31,12 @@ public class DialogService
         return choice is null or "Cancel" ? null : choice;
     }
 
-    /// <summary>Shows <paramref name="e"/>'s message when it's one meant for people (the API's own), else a general one.</summary>
+    /// <summary>
+    /// Shows <paramref name="e"/>'s message when it's one meant for people (the API's own), else a general one. When the AI
+    /// refused for want of StudyJit Pro, offers a rewarded ad or Pro instead (<see cref="Pro.ProPrompt"/>).
+    /// </summary>
     public Task Error(Exception e, string title = "Something went wrong") =>
-        Alert(title, e is ApiException ? e.Message : "Please try again.");
+        e is ApiException { IsProRequired: true }
+            ? Pro.ProPrompt.ShowAsync(this)
+            : Alert(title, e is ApiException ? e.Message : "Please try again.");
 }

@@ -35,6 +35,11 @@
                     <Entry Text="{Binding NewPassword}" IsPassword="True" Placeholder="New password" />
                 </Border>
                 <Label Text="Leave these empty to keep your password. A new one signs out your other devices." Style="{StaticResource Caption}" />
+
+                <Label Text="DELETE ACCOUNT" Style="{StaticResource Overline}" Margin="0,14,0,0" />
+                <Label Text="Deletes your account and everything in it (courses, study sets, files, practice), for good." Style="{StaticResource Caption}" />
+                <Button Text="Delete account" Style="{StaticResource DangerButton}" Command="{Binding DeleteAccountCommand}"
+                        IsEnabled="{Binding IsSaving, Converter={StaticResource Not}}" />
             </VerticalStackLayout>
         </ScrollView>
         <Button Grid.Row="1" Text="Save" Style="{StaticResource PrimaryButton}" Margin="10,8,10,16"

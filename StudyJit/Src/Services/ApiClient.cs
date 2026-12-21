@@ -13,6 +13,12 @@ public class ApiException(string message, HttpStatusCode? status = null) : Excep
 
     /// <summary>The server wasn't reached at all (no connection, or it took too long): worth trying again later.</summary>
     public bool IsOffline => Status == null;
+
+    /// <summary>
+    /// The AI refused for want of StudyJit Pro (402: the month's free generations and any from ads are used up). The app
+    /// offers Pro, or a rewarded ad for another generation (see Services.Pro.ProPrompt).
+    /// </summary>
+    public bool IsProRequired => Status == HttpStatusCode.PaymentRequired;
 }
 
 /// <summary>
@@ -67,6 +73,63 @@ public class ApiClient(HttpClient http, AuthSession session)
         catch (Exception)
         {
             // Best effort: the session is gone here either way.
+        }
+    }
+
+    /// <summary>Deletes the account and everything in it, for good (DELETE api/account), then signs out here.</summary>
+    public async Task DeleteAccountAsync()
+    {
+        await SendAsync(HttpMethod.Delete, "api/account", null, "Couldn't delete the account.");
+        session.Clear();
+    }
+
+    /// <summary>Emails a code to reset the password with (the answer is the same whether or not the account exists).</summary>
+    public async Task ForgotPasswordAsync(string email)
+    {
+        using var response = await SendAnonymousAsync(() => http.PostAsJsonAsync("api/auth/password/forgot", new { email }, Json));
+        await EnsureOkAsync(response, "Couldn't send the code.");
+    }
+
+    /// <summary>Sets a new password with the emailed code.</summary>
+    public async Task ResetPasswordAsync(string email, string code, string password)
+    {
+        using var response = await SendAnonymousAsync(() => http.PostAsJsonAsync("api/auth/password/reset", new { email, code, password }, Json));
+        await EnsureOkAsync(response, "Couldn't reset the password.");
+    }
+
+    // ---------- StudyJit Pro and ads ----------
+
+    public Task<SubscriptionStatusResponse> SubscriptionStatusAsync() =>
+        GetAsync<SubscriptionStatusResponse>("api/subscriptions/status", "Couldn't check StudyJit Pro.");
+
+    /// <summary>A purchase from the store, for the server to check with the store before it counts.</summary>
+    public Task<SubscriptionStatusResponse> VerifySubscriptionAsync(string purchaseToken, string store) =>
+        SendAsync<SubscriptionStatusResponse>(HttpMethod.Post, "api/subscriptions/verify", new { purchaseToken, store },
+            "Couldn't confirm the purchase. If you were charged, it's restored the next time you open StudyJit Pro.");
+
+    /// <summary>What ads to show (null when it can't be asked: offline, or signed out).</summary>
+    public async Task<AdsResponse?> AdsAsync(string platform)
+    {
+        try
+        {
+            return await GetAsync<AdsResponse>($"api/ads?platform={platform}", "");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Starts a rewarded ad: the token it carries (null when the server offers none now).</summary>
+    public async Task<AdRewardResponse?> StartAdRewardAsync()
+    {
+        try
+        {
+            return await SendAsync<AdRewardResponse>(HttpMethod.Post, "api/ads/rewards", null, "");
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

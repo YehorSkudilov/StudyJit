@@ -32,6 +32,24 @@ public static class MauiProgram
         builder.Services.AddSingleton<StudyData>();
         builder.Services.AddSingleton<SyncService>();
         builder.Services.AddSingleton<StudyProgress>();
+        // StudyJit Pro (Services/Pro): bought in Google Play or the App Store, tied to the account. Off until the web
+        // admin turns subscriptions on.
+        builder.Services.AddSingleton<Services.Pro.ProService>();
+#if ANDROID
+        builder.Services.AddSingleton<Services.Pro.IStoreBilling, PlayBillingStore>();
+#elif IOS && !MACCATALYST
+        builder.Services.AddSingleton<Services.Pro.IStoreBilling, AppStoreBillingStore>();
+#else
+        builder.Services.AddSingleton<Services.Pro.IStoreBilling, Services.Pro.NoStoreBilling>();
+#endif
+        // Ads for people without Pro, on Android (Google AdMob; Services/Ads/AdsService.cs), set in the web admin.
+#if ANDROID
+        builder.Services.AddSingleton<Services.Ads.IAdPlatform, AndroidAdPlatform>();
+        builder.ConfigureMauiHandlers(handlers => handlers.AddHandler<Controls.AdSlot, AdSlotHandler>());
+#else
+        builder.Services.AddSingleton<Services.Ads.IAdPlatform, Services.Ads.NoAdPlatform>();
+#endif
+        builder.Services.AddSingleton<Services.Ads.AdsService>();
 
         builder.Services.AddTransient<MainPage>();
         AddPage<HomePage, HomeViewModel>(builder.Services);
@@ -44,6 +62,7 @@ public static class MauiProgram
         AddPage<NewExamPage, NewExamViewModel>(builder.Services);
         AddPage<AccountPage, AccountViewModel>(builder.Services);
         AddPage<SignInPage, SignInViewModel>(builder.Services);
+        AddPage<ProPage, ProViewModel>(builder.Services);
         builder.Services.AddTransient<StudyPage>();
 
         // Every button gives a little under the finger and springs back, so taps feel alive.
@@ -69,6 +88,10 @@ public static class MauiProgram
 #endif
 
         var app = builder.Build();
+#if IOS && !MACCATALYST
+        // The App Store's payment queue is watched from launch, as Apple requires (silent while nothing is bought).
+        app.Services.GetRequiredService<Services.Pro.IStoreBilling>();
+#endif
         app.Services.GetRequiredService<SyncService>().Start();
         return app;
     }

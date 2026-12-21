@@ -14,6 +14,7 @@ public partial class AppShell : Shell
         Routing.RegisterRoute(Routes.NewExam, typeof(NewExamPage));
         Routing.RegisterRoute(Routes.Study, typeof(StudyPage));
         Routing.RegisterRoute(Routes.Account, typeof(AccountPage));
+        Routing.RegisterRoute(Routes.Pro, typeof(ProPage));
     }
 }
 
@@ -29,4 +30,6 @@ public static class Routes
     /// <summary>Studying a set in one mode (?id=&amp;mode=, a <see cref="Services.StudyMode"/>).</summary>
     public const string Study = "study";
     public const string Account = "account";
+    /// <summary>StudyJit Pro: its plans, buying, restoring (Services/Pro).</summary>
+    public const string Pro = "pro";
 }

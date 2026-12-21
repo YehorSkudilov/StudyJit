@@ -21,8 +21,15 @@ public partial class App : Application
                 return;
             Views.MainPage.ReloadAll();
             _ = SignInGate.ShowIfNeededAsync(_services);
+            _ = RefreshProAsync();
         });
+        // Pro bought, given or lapsed: ads come or go.
+        services.GetRequiredService<Services.Pro.ProService>().Changed += (_, _) =>
+            _ = services.GetRequiredService<Services.Ads.AdsService>().RefreshAsync();
     }
+
+    /// <summary>The account's Pro, then what ads to show (none with Pro, or until the web admin turns them on). Never throws.</summary>
+    Task RefreshProAsync() => _services.GetRequiredService<Services.Pro.ProService>().RefreshQuietlyAsync();
 
     protected override Window CreateWindow(IActivationState? activationState)
     {
@@ -42,6 +49,7 @@ public partial class App : Application
             // Back after a while: what was studied offline goes up, and anything new comes down.
             _services.GetRequiredService<SyncService>().Schedule(TimeSpan.FromSeconds(1), download: true);
             _ = SignInGate.ShowIfNeededAsync(_services);
+            _ = RefreshProAsync();
         };
         // Anything not sent yet is sent before the app can be closed in the background.
         window.Stopped += (_, _) => _services.GetRequiredService<SyncService>().Schedule(TimeSpan.Zero);
@@ -68,6 +76,7 @@ public partial class App : Application
         _ = SignInGate.ShowIfNeededAsync(_services);
         // What was studied offline goes up, and everything for studying offline comes down.
         _services.GetRequiredService<SyncService>().Schedule(TimeSpan.Zero, download: true);
+        _ = RefreshProAsync();
     }
 
     /// <summary>True while the loading screen is up: nothing goes on top of it, and nothing replaces it but the app.</summary>
