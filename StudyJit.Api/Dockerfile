@@ -1,5 +1,6 @@
-# The StudyJit API.
-#   docker build -t studyjit-api StudyJit.Api
+# The StudyJit API, with AppSkeleton (the admin's shared server parts, AppSkeleton.Server) as the "appskeleton" build
+# context (docker-compose.yml):
+#   docker build --build-context appskeleton=../../AppSkeleton -t studyjit-api StudyJit.Api
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
 WORKDIR /app
 EXPOSE 8080
@@ -21,11 +22,14 @@ RUN mkdir -p /shared-files && chown "$APP_UID" /shared-files
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-COPY ["StudyJit.Api.csproj", "./"]
-RUN dotnet restore "StudyJit.Api.csproj"
+# The project sits at /src/StudyJit/StudyJit.Api, so ..\..\AppSkeleton (where the csproj looks for it) is /src/AppSkeleton.
+COPY ["StudyJit.Api.csproj", "StudyJit/StudyJit.Api/"]
+COPY --from=appskeleton ["AppSkeleton.Server/AppSkeleton.Server.csproj", "AppSkeleton/AppSkeleton.Server/"]
+RUN dotnet restore "StudyJit/StudyJit.Api/StudyJit.Api.csproj"
 
-COPY . .
-RUN dotnet publish "StudyJit.Api.csproj" -c Release -o /app/publish --no-restore /p:UseAppHost=false
+COPY . StudyJit/StudyJit.Api/
+COPY --from=appskeleton AppSkeleton.Server/ AppSkeleton/AppSkeleton.Server/
+RUN dotnet publish "StudyJit/StudyJit.Api/StudyJit.Api.csproj" -c Release -o /app/publish --no-restore /p:UseAppHost=false
 
 FROM base AS final
 WORKDIR /app

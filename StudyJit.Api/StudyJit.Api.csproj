@@ -8,12 +8,26 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Checks Google Play purchases of StudyJit Pro (Subscriptions/GooglePlayBilling.cs). -->
+    <PackageReference Include="Google.Apis.AndroidPublisher.v3" Version="1.78.0.4333" />
+    <!-- Emails the verification and password reset codes (Auth/EmailSender.cs). -->
+    <PackageReference Include="MailKit" Version="5.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.13" />
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.13" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.13" PrivateAssets="all" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.0" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The logo in the emailed codes (Auth/EmailSender.cs). -->
+    <EmbeddedResource Include="Auth\EmailLogo.png" LogicalName="EmailLogo.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The admin web's shared server parts (logs, stats, deployments, Google/Apple/Microsoft sign-in): AppSkeleton is
+         cloned next to this repository. -->
+    <ProjectReference Include="..\..\AppSkeleton\AppSkeleton.Server\AppSkeleton.Server.csproj" />
   </ItemGroup>
 
 </Project>

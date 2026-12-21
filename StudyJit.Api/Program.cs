@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
+using AppSkeleton.Server.Admin;
+using AppSkeleton.Server.Auth;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -8,11 +10,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StudyJit.Api;
 using StudyJit.Api.Admin;
-using StudyJit.Api.Admin.Deployments;
+using StudyJit.Api.Ads;
 using StudyJit.Api.Auth;
+using StudyJit.Api.Bugs;
 using StudyJit.Api.Data;
 using StudyJit.Api.Files;
 using StudyJit.Api.Quizzes;
+using StudyJit.Api.Subscriptions;
 using StudyJit.Api.Swagger;
 
 // Settings from .env next to the project, the same file docker-compose uses (see .env.example). Must run before the
@@ -30,6 +34,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = 1024 * 1024);
 
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddMemoryCache();
 builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
 builder.Services.AddDbContext<ApiDbContext>(o => o.UseNpgsql(
     builder.Configuration.GetConnectionString("Default") ?? throw new InvalidOperationException("ConnectionStrings:Default is not configured.")));
@@ -48,9 +53,22 @@ builder.Services.AddIdentityCore<AppUser>(o =>
         o.Lockout.AllowedForNewUsers = true;
         o.Lockout.MaxFailedAccessAttempts = 5;
         o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+        // Email verification and password reset codes are six digits to type from an email, not links. They're derived
+        // from the security stamp, so nothing is stored and a used code stops working once the change is made.
+        o.Tokens.EmailConfirmationTokenProvider = TokenOptions.DefaultEmailProvider;
+        o.Tokens.PasswordResetTokenProvider = TokenOptions.DefaultEmailProvider;
     })
     .AddSignInManager()
-    .AddEntityFrameworkStores<ApiDbContext>();
+    .AddEntityFrameworkStores<ApiDbContext>()
+    .AddTokenProvider<EmailTokenProvider<AppUser>>(TokenOptions.DefaultEmailProvider);
+
+// The codes go by email (Smtp__*); without it, nobody can verify an email, so nobody gets admin access (Development
+// logs the codes instead).
+builder.Services.AddSingleton(builder.Configuration.GetSection("Smtp").Get<SmtpOptions>() ?? new SmtpOptions());
+builder.Services.AddSingleton<EmailSender>();
+// Sign in with Google, Apple and Microsoft (AppSkeleton.Server.Auth, the same in every app's API), each off until
+// configured (Google__ClientId, Apple__ClientIds, Microsoft__ClientId).
+builder.Services.AddExternalSignIn(builder.Configuration);
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(o =>
@@ -74,17 +92,26 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
     });
 
-// Every endpoint requires a signed-in user unless it opts out with [AllowAnonymous].
+// Every endpoint requires a signed-in user unless it opts out with [AllowAnonymous]. Every admin endpoint needs a
+// permission its roles allow, with a verified email ("admin:<permission>" policies, see Admin/AdminRoles.cs).
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
-    // The admin site (see Admin/AdminRoles.cs).
-    .AddPolicy(AuthPolicies.AdminAccess, p => p.RequireAuthenticatedUser().RequireRole(AdminRoles.Admin, AdminRoles.SuperAdmin))
-    .AddPolicy(AuthPolicies.SuperAdminOnly, p => p.RequireAuthenticatedUser().RequireRole(AdminRoles.SuperAdmin));
+    .AddPolicy(AuthPolicies.AdminAccess, AdminPolicyProvider.Build(null));
+builder.Services.AddSingleton<AdminAccess>();
+builder.Services.AddSingleton<IAuthorizationHandler, AdminPermissionHandler>();
+builder.Services.AddSingleton<IAuthorizationPolicyProvider, AdminPolicyProvider>();
+// The shared admin endpoints (AppSkeleton.Server): api/admin/logs, api/admin/stats/*, api/admin/deployments/*, checked
+// with the same permissions. Deployments__GitHubToken and Deployments__Repository.
+builder.AddAdminServer(o => o.RoutePrefix = "api", StudyJitReleaseTargets.All);
 
 var authPerMinute = builder.Configuration.GetValue("RateLimiting:AuthPerMinute", 10);
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // Open endpoints (the app's error reports): a few a second at most per address.
+    o.AddPolicy(RateLimits.Public, ctx => RateLimitPartition.GetTokenBucketLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new TokenBucketRateLimiterOptions { TokenLimit = 20, TokensPerPeriod = 60, ReplenishmentPeriod = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     o.AddPolicy(RateLimits.Auth, ctx => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = authPerMinute, Window = TimeSpan.FromMinutes(1) }));
@@ -103,8 +130,29 @@ builder.Services.AddRateLimiter(o =>
 });
 
 builder.Services.AddScoped<TokenService>();
-// Settings admins change while the server runs (whether anyone may sign up).
+// Settings admins change while the server runs (web admin › Settings): sign-up, StudyJit Pro and the ads.
 builder.Services.AddScoped<ServerSettings>();
+
+// StudyJit Pro (Subscriptions/): off until an admin turns it on. Purchases are checked with Google Play (GooglePlay__*)
+// and the App Store (AppStore__*); either unset, that store's purchases can't be checked and nothing else changes.
+builder.Services.AddScoped<ProAccess>();
+builder.Services.AddSingleton(builder.Configuration.GetSection("GooglePlay").Get<GooglePlayOptions>() ?? new GooglePlayOptions());
+builder.Services.AddSingleton(builder.Configuration.GetSection("AppStore").Get<AppStoreOptions>() ?? new AppStoreOptions());
+builder.Services.AddScoped<GooglePlayBilling>();
+builder.Services.AddScoped<AppStoreBilling>();
+builder.Services.AddHttpClient(AppStoreBilling.ClientName, c => c.Timeout = TimeSpan.FromSeconds(20));
+builder.Services.AddHostedService<SubscriptionChecker>();
+
+// Ads in the phone apps and the AI generations rewarded ads give (Ads/), checked with AdMob's signed callbacks.
+builder.Services.AddScoped<AdRewards>();
+builder.Services.AddHttpClient<AdMobVerifier>(c => c.Timeout = TimeSpan.FromSeconds(10));
+
+// Bugs (the web admin's): every request that fails, every error the server logs, and the app's and the web admin's own
+// crashes and errors (POST api/errors), one report per distinct error.
+builder.Services.AddSingleton<ErrorReports>();
+builder.Services.AddExceptionHandler<ServerErrors>();
+builder.Services.AddSingleton<ILoggerProvider, LoggedErrorBugs>();
+builder.Services.AddHostedService<LoggedErrorFiler>();
 
 // Uploaded files on disk (see Files/).
 builder.Services.AddSingleton(builder.Configuration.GetSection("Storage").Get<StorageOptions>() ?? new StorageOptions());
@@ -121,14 +169,6 @@ builder.Services.AddScoped<StudySetSync>();
 builder.Services.AddSingleton<QuizGenerationQueue>();
 builder.Services.AddSingleton<GenerationProgress>();
 builder.Services.AddHostedService<QuizGenerationWorker>();
-
-// Admin site: Deployments (GitHub Actions)
-builder.Services.AddOptions<DeploymentsOptions>().Bind(builder.Configuration.GetSection(DeploymentsOptions.Section));
-builder.Services.AddHttpClient(GitHubActions.ClientName, GitHubActions.Configure);
-builder.Services.AddSingleton<GitHubActions>();
-builder.Services.AddSingleton<DeploymentsService>();
-builder.Services.AddSingleton<RepoVisibilityKeeper>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<RepoVisibilityKeeper>());
 
 // The website (StudyJit.Web) and the admin site (StudyJit.AdminWeb) call the API from their own addresses: their
 // origins, from Cors__AllowedOrigins (comma-separated). Bearer tokens, no cookies, so no credentials. Unset: no browser
@@ -167,15 +207,17 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Databas
     scope.ServiceProvider.GetRequiredService<ApiDbContext>().Database.Migrate();
 }
 
-// The first SuperAdmin(s), from Admin__BootstrapEmails.
+// The built-in admin roles, then the first SuperAdmin(s) from Admin__BootstrapEmails.
+await app.Services.GetRequiredService<AdminAccess>().EnsureRolesAsync();
 using (var scope = app.Services.CreateScope())
     await AdminBootstrapper.RunAsync(scope.ServiceProvider, app.Configuration);
 
+// A request's unhandled exception: filed under Bugs (ServerErrors), then the usual 500 problem response.
+app.UseExceptionHandler();
+// Times every request for the admin web's Stats screen.
+app.UseAdminServer();
 if (!app.Environment.IsDevelopment())
-{
-    app.UseExceptionHandler();
     app.UseHsts();
-}
 
 app.UseHttpsRedirection();
 app.UseSwaggerWithAuth();
@@ -193,6 +235,7 @@ namespace StudyJit.Api
     public static class RateLimits
     {
         public const string Auth = "auth";
+        public const string Public = "public";
         public const string Generate = "generate";
         public const string Assist = "assist";
         public const string Grade = "grade";

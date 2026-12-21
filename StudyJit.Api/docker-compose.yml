@@ -10,7 +10,12 @@ name: studyjit-api
 
 services:
   api:
-    build: .
+    build:
+      context: .
+      # The admin's shared server parts (AppSkeleton.Server): AppSkeleton is cloned next to this repository on the server
+      # (/opt/AppSkeleton; the Publish API workflow keeps it up to date).
+      additional_contexts:
+        appskeleton: ../../AppSkeleton
     restart: unless-stopped
     # Plain HTTP on every interface; the reverse proxy terminates TLS in front of it.
     ports:

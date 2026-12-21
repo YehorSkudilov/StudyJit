@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using StudyJit.Api.Data;
+using StudyJit.Api.Subscriptions;
 
 namespace StudyJit.Api.Quizzes;
 
@@ -7,7 +8,7 @@ namespace StudyJit.Api.Quizzes;
 /// Keeps a course's study sets in step with its folders: each folder with files has one study set, made and generated
 /// on its own, and regenerated (with the exams built on it) whenever the folder's files change.
 /// </summary>
-public class StudySetSync(ApiDbContext db, QuizGenerationQueue queue, OpenAiQuizClient openAi, TimeProvider clock)
+public class StudySetSync(ApiDbContext db, QuizGenerationQueue queue, OpenAiQuizClient openAi, IServiceProvider services, TimeProvider clock)
 {
     public const int DefaultQuestions = 20;
 
@@ -51,6 +52,10 @@ public class StudySetSync(ApiDbContext db, QuizGenerationQueue queue, OpenAiQuiz
             toQueue.Add(set);
         }
         await db.SaveChangesAsync(ct);
+        // Counts as one AI generation (StudyJit Pro, see ProAccess); without one left the sets are kept, not generated, and
+        // the app offers generating them once there is.
+        if (toQueue.Count > 0 && openAi.IsConfigured && !await services.GetRequiredService<ProAccess>().TryGenerateAsync(toQueue[0].UserId, ct))
+            return;
         await QueueAsync(toQueue, ct);
     }
 

@@ -6,6 +6,7 @@ using StudyJit.Api.Controllers;
 using StudyJit.Api.Data;
 using StudyJit.Api.Files;
 using StudyJit.Api.Quizzes;
+using StudyJit.Api.Subscriptions;
 
 namespace StudyJit.Api.Admin;
 
@@ -16,11 +17,14 @@ public record AdminUserRow(
     string Email,
     string Name,
     DateTimeOffset CreatedAt,
-    string? Role,
+    List<string> Roles,
     string Status,
+    bool EmailVerified,
     int Quizzes,
     int Files,
-    long StorageBytes);
+    long StorageBytes,
+    bool Pro,
+    DateTimeOffset? ProGrantedUntil);
 
 public record DashboardResponse(
     int TotalUsers,
@@ -28,6 +32,7 @@ public record DashboardResponse(
     int NewUsers30d,
     int DisabledUsers,
     int Admins,
+    int ProMembers,
     int QuizzesTotal,
     int QuizzesGenerated,
     int QuestionsTotal,
@@ -61,17 +66,24 @@ public record GenerationResponse(bool OpenAiConfigured, List<AdminQuizRow> Runni
 
 public record SetDisabledRequest(bool Disabled);
 
-public record SetRoleRequest(string? Role);
+public record CreateUserRequest(string? Email, string? Name, string? Password);
 
-public record CreateUserRequest(string? Email, string? Name, string? Password, string? Role);
+/// <param name="Until">Pro until then (year 9999: for good); null takes it back.</param>
+public record SetProRequest(DateTimeOffset? Until);
 
-/// <summary>The admin site's endpoints (StudyJit.AdminWeb). Admins and SuperAdmins only; some actions SuperAdmins only.</summary>
+/// <summary>
+/// The web admin's StudyJit screens (StudyJit.AdminWeb): the dashboard, users and the generation queue. Each endpoint
+/// needs the permission its roles allow (Admin/AdminRoles.cs).
+/// </summary>
 [Route("api/admin")]
 [Authorize(Policy = AuthPolicies.AdminAccess)]
 public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.UserManager<AppUser> userManager, ICurrentUser me, TokenService tokens, FileStorage storage, QuizGenerationQueue queue,
-    OpenAiQuizClient openAi, TimeProvider clock) : ApiControllerBase
+    OpenAiQuizClient openAi, AdminAccess admins, TimeProvider clock, ILogger<AdminController> log) : ApiControllerBase
 {
+    const string P = AdminPolicyProvider.Prefix;
+
     [HttpGet("dashboard")]
+    [Authorize(Policy = P + AdminPermissions.Dashboard)]
     [ProducesResponseType<DashboardResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Dashboard(CancellationToken ct)
     {
@@ -86,7 +98,9 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             NewUsers7d: signups.Count(d => d >= since7),
             NewUsers30d: signups.Count,
             DisabledUsers: await db.Users.CountAsync(u => u.LockoutEnd != null && u.LockoutEnd.Value.Year >= 9999, ct),
-            Admins: await db.Users.CountAsync(u => u.AdminRole != null, ct),
+            Admins: await db.AdminUserRoles.Select(r => r.UserId).Distinct().CountAsync(ct),
+            ProMembers: await db.Users.CountAsync(u => (u.ProGrantedUntil != null && u.ProGrantedUntil > now)
+                || db.Subscriptions.Any(x => x.UserId == u.Id && !x.Test && ProAccess.EntitledStates.Contains(x.State) && (x.ExpiresAt == null || x.ExpiresAt > now)), ct),
             QuizzesTotal: await db.Quizzes.CountAsync(ct),
             QuizzesGenerated: await db.Quizzes.CountAsync(q => q.GenerationStatus == GenerationStatus.Success, ct),
             QuestionsTotal: await db.QuizQuestions.CountAsync(ct),
@@ -100,8 +114,9 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             RecentUsers: await UserRows(db.Users.OrderByDescending(u => u.CreatedAt).Take(8), ct)));
     }
 
-    /// <summary>Up to 300 accounts, newest first. q searches email and name; filter is new, admins or disabled.</summary>
+    /// <summary>Up to 300 accounts, newest first. q searches email and name; filter is new, admins, pro or disabled.</summary>
     [HttpGet("users")]
+    [Authorize(Policy = P + AdminPermissions.Users)]
     [ProducesResponseType<List<AdminUserRow>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Users(string? q, string? filter, CancellationToken ct)
     {
@@ -111,11 +126,14 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             var pattern = $"%{q.Trim()}%";
             users = users.Where(u => EF.Functions.ILike(u.Email!, pattern) || EF.Functions.ILike(u.Name, pattern));
         }
-        var since7 = clock.GetUtcNow().AddDays(-7);
+        var now = clock.GetUtcNow();
+        var since7 = now.AddDays(-7);
         users = filter switch
         {
             "new" => users.Where(u => u.CreatedAt >= since7),
-            "admins" => users.Where(u => u.AdminRole != null),
+            "admins" => users.Where(u => db.AdminUserRoles.Any(r => r.UserId == u.Id)),
+            "pro" => users.Where(u => (u.ProGrantedUntil != null && u.ProGrantedUntil > now)
+                || db.Subscriptions.Any(x => x.UserId == u.Id && ProAccess.EntitledStates.Contains(x.State) && (x.ExpiresAt == null || x.ExpiresAt > now))),
             "disabled" => users.Where(u => u.LockoutEnd != null && u.LockoutEnd.Value.Year >= 9999),
             _ => users,
         };
@@ -123,6 +141,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
     }
 
     [HttpGet("users/{id}")]
+    [Authorize(Policy = P + AdminPermissions.Users)]
     [ProducesResponseType<AdminUserDetail>(StatusCodes.Status200OK)]
     public async Task<IActionResult> UserDetail(string id, CancellationToken ct)
     {
@@ -141,10 +160,11 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
     }
 
     /// <summary>
-    /// Creates an account with the password given (the admin passes it on), e.g. while sign-up is off. Only a SuperAdmin
-    /// can give it an admin role.
+    /// Creates an account with the password given (the admin passes it on), e.g. while sign-up is off. Admin roles are given
+    /// on the Access screen.
     /// </summary>
     [HttpPost("users")]
+    [Authorize(Policy = P + AdminPermissions.UsersManage)]
     [ProducesResponseType<AdminUserRow>(StatusCodes.Status200OK)]
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> CreateUser(CreateUserRequest request, CancellationToken ct)
@@ -153,14 +173,10 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
         var name = request.Name?.Trim() ?? "";
         if (email.Length == 0 || name.Length == 0 || string.IsNullOrEmpty(request.Password))
             return BadRequestError("Email, name, and password are required.");
-        if (request.Role != null && !AdminRoles.IsValid(request.Role))
-            return BadRequestError("Unknown role.");
-        if (request.Role != null && !IsSuperAdmin)
-            return Error(StatusCodes.Status403Forbidden, "Only a SuperAdmin can give an account an admin role.");
         if (await userManager.FindByEmailAsync(email) != null)
             return ConflictError("An account with this email already exists.");
 
-        var user = new AppUser { UserName = email, Email = email, Name = name, AdminRole = request.Role, CreatedAt = clock.GetUtcNow() };
+        var user = new AppUser { UserName = email, Email = email, Name = name, CreatedAt = clock.GetUtcNow() };
         var result = await userManager.CreateAsync(user, request.Password);
         if (!result.Succeeded)
             return BadRequestError(result.Errors.First().Description);
@@ -169,6 +185,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
 
     /// <summary>Disables (locks out for good and signs out everywhere) or re-enables an account.</summary>
     [HttpPost("users/{id}/disabled")]
+    [Authorize(Policy = P + AdminPermissions.UsersManage)]
     [ProducesResponseType<SuccessResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> SetDisabled(string id, SetDisabledRequest request, CancellationToken ct)
     {
@@ -177,7 +194,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
         if (user == null)
             return NotFoundError("User not found.");
-        if (user.AdminRole == AdminRoles.SuperAdmin && !IsSuperAdmin)
+        if (await IsSuperAdminAsync(id, ct) && !await IsSuperAdminAsync(me.Id, ct))
             return Error(StatusCodes.Status403Forbidden, "Only a SuperAdmin can disable a SuperAdmin.");
 
         user.LockoutEnd = request.Disabled ? AccountStatus.DisabledUntil : null;
@@ -189,6 +206,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
     }
 
     [HttpPost("users/{id}/sign-out")]
+    [Authorize(Policy = P + AdminPermissions.UsersManage)]
     [ProducesResponseType<SuccessResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> SignOutEverywhere(string id, CancellationToken ct)
     {
@@ -196,41 +214,45 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
         return Ok(Success());
     }
 
-    /// <summary>Admin, SuperAdmin, or null for a regular user.</summary>
-    [HttpPost("users/{id}/role")]
-    [Authorize(Policy = AuthPolicies.SuperAdminOnly)]
+    /// <summary>Gives StudyJit Pro without a store until a date (year 9999: for good), or takes it back (null).</summary>
+    [HttpPost("users/{id}/pro")]
+    [Authorize(Policy = P + AdminPermissions.UsersPro)]
     [ProducesResponseType<SuccessResponse>(StatusCodes.Status200OK)]
-    public async Task<IActionResult> SetRole(string id, SetRoleRequest request, CancellationToken ct)
+    public async Task<IActionResult> SetPro(string id, SetProRequest request, CancellationToken ct)
     {
-        if (request.Role != null && !AdminRoles.IsValid(request.Role))
-            return BadRequestError("Unknown role.");
-        if (id == me.Id)
-            return BadRequestError("You can't change your own role.");
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct);
         if (user == null)
             return NotFoundError("User not found.");
-        user.AdminRole = request.Role;
+        if (request.Until is { } until && until <= clock.GetUtcNow())
+            return BadRequestError("Pick a date in the future.");
+        user.ProGrantedUntil = request.Until;
         await db.SaveChangesAsync(ct);
+        log.LogInformation("Admin {Admin} set the Pro of {User} to {Until}", me.Id, id, request.Until?.ToString("u") ?? "none");
         return Ok(Success());
     }
 
     /// <summary>Deletes the account, everything it owns and its files on disk.</summary>
     [HttpDelete("users/{id}")]
-    [Authorize(Policy = AuthPolicies.SuperAdminOnly)]
+    [Authorize(Policy = P + AdminPermissions.UsersDelete)]
     [ProducesResponseType<SuccessResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> DeleteUser(string id, CancellationToken ct)
     {
         if (id == me.Id)
             return BadRequestError("You can't delete your own account here.");
+        if (await IsSuperAdminAsync(id, ct) && !await IsSuperAdminAsync(me.Id, ct))
+            return Error(StatusCodes.Status403Forbidden, "Only a SuperAdmin can delete a SuperAdmin.");
         var deleted = await db.Users.Where(u => u.Id == id).ExecuteDeleteAsync(ct);
         if (deleted == 0)
             return NotFoundError("User not found.");
         storage.DeleteUserFolder(id);
+        admins.UserChanged(id);
+        log.LogInformation("Admin {Admin} deleted the account {User}", me.Id, id);
         return Ok(Success());
     }
 
     /// <summary>What the generator is doing: the running quiz, the queue in order, and the latest failures.</summary>
     [HttpGet("generation")]
+    [Authorize(Policy = P + AdminPermissions.Generation)]
     [ProducesResponseType<GenerationResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Generation(CancellationToken ct)
     {
@@ -247,6 +269,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
 
     /// <summary>Queues a quiz for generation again, e.g. after it failed.</summary>
     [HttpPost("quizzes/{id:int}/retry")]
+    [Authorize(Policy = P + AdminPermissions.GenerationManage)]
     [ProducesResponseType<SuccessResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Retry(int id, CancellationToken ct)
     {
@@ -258,7 +281,8 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
         return Ok(Success());
     }
 
-    bool IsSuperAdmin => User.IsInRole(AdminRoles.SuperAdmin);
+    async Task<bool> IsSuperAdminAsync(string userId, CancellationToken ct) =>
+        (await admins.NamesOfAsync(userId, ct)).Contains(AdminRoles.SuperAdmin);
 
     async Task<List<AdminUserRow>> UserRows(IQueryable<AppUser> users, CancellationToken ct)
     {
@@ -269,9 +293,15 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             Quizzes = db.Quizzes.Count(q => q.UserId == u.Id),
             Files = db.Files.Count(f => f.UserId == u.Id),
             Storage = db.Files.Where(f => f.UserId == u.Id).Sum(f => (long?)f.Size) ?? 0,
+            Roles = db.AdminUserRoles.Where(r => r.UserId == u.Id).OrderBy(r => r.RoleName).Select(r => r.RoleName).ToList(),
+            Subscribed = db.Subscriptions.Any(x => x.UserId == u.Id && ProAccess.EntitledStates.Contains(x.State) && (x.ExpiresAt == null || x.ExpiresAt > now)),
         }).ToListAsync(ct);
-        return rows.Select(r => new AdminUserRow(r.User.Id, r.User.Email ?? "", r.User.Name, r.User.CreatedAt, r.User.AdminRole,
-            AccountStatus.Of(r.User, now), r.Quizzes, r.Files, r.Storage)).ToList();
+        return rows.Select(r =>
+        {
+            var granted = r.User.ProGrantedUntil is { } g && g > now ? g : (DateTimeOffset?)null;
+            return new AdminUserRow(r.User.Id, r.User.Email ?? "", r.User.Name, r.User.CreatedAt, r.Roles, AccountStatus.Of(r.User, now),
+                r.User.EmailConfirmed, r.Quizzes, r.Files, r.Storage, r.Subscribed || granted != null, granted);
+        }).ToList();
     }
 
     Task<List<AdminQuizRow>> QuizRows(IQueryable<Quiz> quizzes, CancellationToken ct) =>

@@ -1,5 +1,9 @@
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using StudyJit.Api.Admin;
+using StudyJit.Api.Ads;
+using StudyJit.Api.Bugs;
+using StudyJit.Api.Subscriptions;
 
 namespace StudyJit.Api.Data;
 
@@ -19,6 +23,17 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
     public DbSet<ServerSetting> Settings => Set<ServerSetting>();
     public DbSet<StudyAnswer> StudyAnswers => Set<StudyAnswer>();
     public DbSet<StudyBest> StudyBests => Set<StudyBest>();
+    /// <summary>The web admin's roles and who has them (Admin/AdminRoles.cs).</summary>
+    public DbSet<AdminRoleDefinition> AdminRoles => Set<AdminRoleDefinition>();
+    public DbSet<AdminUserRole> AdminUserRoles => Set<AdminUserRole>();
+    /// <summary>The web admin's Bugs: one report per distinct error, and each time one happened (Bugs/ErrorReports.cs).</summary>
+    public DbSet<ErrorReport> ErrorReports => Set<ErrorReport>();
+    public DbSet<ServerError> ServerErrors => Set<ServerError>();
+    /// <summary>StudyJit Pro bought in the stores (Subscriptions/), and the free generations used without it.</summary>
+    public DbSet<Subscription> Subscriptions => Set<Subscription>();
+    public DbSet<GenerationUse> GenerationUses => Set<GenerationUse>();
+    /// <summary>Rewarded ads watched for AI generations (Ads/AdRewards.cs).</summary>
+    public DbSet<AdReward> AdRewards => Set<AdReward>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -27,7 +42,6 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
         b.Entity<AppUser>(e =>
         {
             e.Property(u => u.Name).HasMaxLength(255);
-            e.Property(u => u.AdminRole).HasMaxLength(20);
         });
 
         b.Entity<RefreshToken>(e =>
@@ -127,5 +141,94 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
             e.HasKey(x => x.Key);
             e.Property(x => x.Key).HasMaxLength(100);
         });
+
+        b.Entity<AdminRoleDefinition>(e =>
+        {
+            e.ToTable("admin_roles");
+            e.HasKey(r => r.Name);
+            e.Property(r => r.Name).HasMaxLength(AdminRoleDefinition.NameLength);
+            e.Property(r => r.Description).HasMaxLength(300);
+        });
+
+        // Who has which web admin roles (any number each). Gone with the account; a role with people can't be deleted.
+        b.Entity<AdminUserRole>(e =>
+        {
+            e.ToTable("admin_user_roles");
+            e.HasKey(r => new { r.UserId, r.RoleName });
+            e.Property(r => r.RoleName).HasMaxLength(AdminRoleDefinition.NameLength);
+            e.HasIndex(r => r.RoleName);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<AdminRoleDefinition>().WithMany().HasForeignKey(r => r.RoleName).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<ErrorReport>(e =>
+        {
+            e.ToTable("error_reports");
+            e.Property(x => x.Fingerprint).HasMaxLength(64);
+            e.HasIndex(x => x.Fingerprint).IsUnique();
+            e.Property(x => x.Source).HasMaxLength(32);
+            e.Property(x => x.Type).HasMaxLength(256);
+            e.Property(x => x.Message).HasMaxLength(2048);
+            e.Property(x => x.Where).HasMaxLength(512);
+            e.Property(x => x.LatestVersion).HasMaxLength(64);
+            e.Property(x => x.Note).HasMaxLength(2000);
+            e.Property(x => x.UserIds).HasColumnType("jsonb");
+            e.HasIndex(x => new { x.Status, x.LastSeen });
+        });
+
+        // Each time an error happened, under its report. Not tied to an account: it stays after the account goes.
+        b.Entity<ServerError>(e =>
+        {
+            e.ToTable("server_errors");
+            e.Property(x => x.Method).HasMaxLength(16);
+            e.Property(x => x.Path).HasMaxLength(512);
+            e.Property(x => x.UserId).HasMaxLength(450);
+            e.Property(x => x.Type).HasMaxLength(256);
+            e.Property(x => x.Message).HasMaxLength(2048);
+            e.Property(x => x.TraceId).HasMaxLength(128);
+            e.Property(x => x.Source).HasMaxLength(32);
+            e.Property(x => x.AppVersion).HasMaxLength(64);
+            e.Property(x => x.Device).HasMaxLength(256);
+            e.HasIndex(x => x.At);
+            e.HasIndex(x => x.ReportId);
+        });
+
+        // Gone with the account (the store subscription itself is cancelled in the store).
+        b.Entity<Subscription>(e =>
+        {
+            e.ToTable("subscriptions");
+            e.Property(s => s.Provider).HasMaxLength(16);
+            e.Property(s => s.ProductId).HasMaxLength(128);
+            e.Property(s => s.BasePlanId).HasMaxLength(128);
+            e.Property(s => s.PurchaseToken).HasMaxLength(512);
+            e.Property(s => s.LinkedPurchaseToken).HasMaxLength(512);
+            e.Property(s => s.State).HasMaxLength(32);
+            e.HasIndex(s => new { s.Provider, s.PurchaseToken }).IsUnique();
+            e.HasIndex(s => s.UserId);
+            e.HasOne<AppUser>().WithMany().HasForeignKey(s => s.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<GenerationUse>(e =>
+        {
+            e.ToTable("generation_uses");
+            e.HasIndex(g => new { g.UserId, g.At });
+            e.HasOne<AppUser>().WithMany().HasForeignKey(g => g.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<AdReward>(e =>
+        {
+            e.ToTable("ad_rewards");
+            e.Property(r => r.TransactionId).HasMaxLength(128);
+            e.HasIndex(r => r.TransactionId).IsUnique();
+            e.HasIndex(r => new { r.UserId, r.GrantedAt });
+            e.HasOne<AppUser>().WithMany().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
     }
+}
+
+/// <summary>For dotnet ef (migrations): the model only, no real database.</summary>
+public class ApiDbContextFactory : Microsoft.EntityFrameworkCore.Design.IDesignTimeDbContextFactory<ApiDbContext>
+{
+    public ApiDbContext CreateDbContext(string[] args) =>
+        new(new DbContextOptionsBuilder<ApiDbContext>().UseNpgsql("Host=localhost;Database=design_time").Options);
 }

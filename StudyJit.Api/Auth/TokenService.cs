@@ -34,6 +34,10 @@ public class JwtOptions
     }
 }
 
+/// <summary>
+/// What sign-in, sign-up, a refresh, a password reset or change answers (the app, the website, and the web admin kit's
+/// identityAuth read it). <see cref="IsNew"/>: the account was made by this request.
+/// </summary>
 public class AuthResponse
 {
     public string UserId { get; set; } = "";
@@ -43,27 +47,37 @@ public class AuthResponse
     public DateTimeOffset AccessTokenExpiresAt { get; set; }
     public string RefreshToken { get; set; } = "";
     public DateTimeOffset RefreshTokenExpiresAt { get; set; }
+    public bool EmailVerified { get; set; }
+    public bool IsNew { get; set; }
 }
 
 /// <summary>
 /// Issues short-lived JWT access tokens and opaque, rotating refresh tokens. Refresh tokens are stored only
 /// as hashes; presenting one that was already rotated is treated as theft and revokes the whole family.
 /// </summary>
-public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider clock)
+public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider clock, IConfiguration config, AdminAccess admins)
 {
     public async Task<AuthResponse> IssueAsync(AppUser user, Guid? familyId = null, CancellationToken ct = default)
     {
+        // A bootstrap email whose account was made after startup (AdminBootstrapper only sees accounts that existed then).
+        if (AdminBootstrapper.IsBootstrapEmail(config, user.Email) && !await db.AdminUserRoles.AnyAsync(r => r.UserId == user.Id, ct))
+        {
+            db.AdminUserRoles.Add(new AdminUserRole { UserId = user.Id, RoleName = AdminRoles.SuperAdmin });
+            await db.SaveChangesAsync(ct);
+            admins.UserChanged(user.Id);
+        }
         var now = clock.GetUtcNow();
         var accessExpires = now.AddMinutes(options.AccessTokenMinutes);
         var claims = new Dictionary<string, object>
         {
             [JwtRegisteredClaimNames.Sub] = user.Id,
             [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
+            [AuthPolicies.EmailVerifiedClaim] = user.EmailConfirmed ? "true" : "false",
         };
-        // Read from the database on every sign-in and refresh, so a role change reaches the admin site within one
-        // access token lifetime.
-        if (AdminRoles.IsValid(user.AdminRole))
-            claims[AuthPolicies.RoleClaim] = user.AdminRole!;
+        // Their web admin roles (one claim each), read on every sign-in and refresh. They only say it's an admin: what
+        // their roles allow is looked up on each request (AdminAccess), so a change takes effect at once.
+        if (await admins.OfUserAsync(user.Id, ct) is { } roles)
+            claims[AuthPolicies.RoleClaim] = roles.Names.Count == 1 ? roles.Names[0] : roles.Names.ToArray();
         var accessToken = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = options.Issuer,
@@ -96,6 +110,7 @@ public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider cloc
             AccessTokenExpiresAt = accessExpires,
             RefreshToken = refreshToken,
             RefreshTokenExpiresAt = refreshExpires,
+            EmailVerified = user.EmailConfirmed,
         };
     }
 
@@ -164,14 +179,14 @@ public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider cloc
 
 public static class AuthPolicies
 {
-    /// <summary>In the access token of admins only: their <see cref="AppUser.AdminRole"/>.</summary>
+    /// <summary>In the access token: "true" once the account's email is verified. The admin endpoints require it.</summary>
+    public const string EmailVerifiedClaim = "email_verified";
+
+    /// <summary>In the access token of admins only: the names of their web admin roles (AdminUserRole).</summary>
     public const string RoleClaim = "role";
 
-    /// <summary>The admin site's endpoints: an Admin or SuperAdmin.</summary>
+    /// <summary>The web admin's endpoints: anyone with an admin role and a verified email.</summary>
     public const string AdminAccess = "admin-access";
-
-    /// <summary>What only a SuperAdmin may do: change roles, delete accounts.</summary>
-    public const string SuperAdminOnly = "super-admin-only";
 
     /// <summary>Shortest password allowed (length over composition rules, NIST SP 800-63B).</summary>
     public const int MinPasswordLength = 8;

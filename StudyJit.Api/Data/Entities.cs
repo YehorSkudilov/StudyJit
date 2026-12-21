@@ -7,8 +7,8 @@ public class AppUser : IdentityUser
     public string Name { get; set; } = "";
     public string? Bio { get; set; }
 
-    /// <summary>Admin or SuperAdmin for the admin site (see Admin/AdminRoles.cs); null for everyone else.</summary>
-    public string? AdminRole { get; set; }
+    /// <summary>StudyJit Pro an admin gave without a store, until then (year 9999: for good); null for none.</summary>
+    public DateTimeOffset? ProGrantedUntil { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
 }

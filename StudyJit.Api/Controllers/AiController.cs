@@ -6,6 +6,7 @@ using StudyJit.Api.Auth;
 using StudyJit.Api.Data;
 using StudyJit.Api.Files;
 using StudyJit.Api.Quizzes;
+using StudyJit.Api.Subscriptions;
 
 namespace StudyJit.Api.Controllers;
 
@@ -29,6 +30,13 @@ public record OrganizeResponse(List<FolderPlan> Folders);
 
 public record GradeWrittenRequest([property: JsonPropertyName("written_answer_id")] int WrittenAnswerId, string? Answer);
 
+/// <summary>402: an AI generation needs StudyJit Pro (see AiController.ProRequired).</summary>
+public record ProRequiredResponse(string Error)
+{
+    public string Message => Error;
+    public string Code => "pro_required";
+}
+
 public record CreateExamRequest(
     string? Name,
     [property: JsonPropertyName("set_ids")] int[] SetIds,
@@ -36,8 +44,13 @@ public record CreateExamRequest(
 
 [Route("api/ai")]
 public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue queue, OpenAiQuizClient openAi, CourseAssistant assistant,
-    TimeProvider clock) : ApiControllerBase
+    ProAccess pro, TimeProvider clock) : ApiControllerBase
 {
+    /// <summary>
+    /// A generation needs StudyJit Pro while it's required (web admin › Settings), past the free ones and those rewarded
+    /// ads give: 402 with code "pro_required", which the app answers with its Pro page.
+    /// </summary>
+    ObjectResult ProRequired() => StatusCode(StatusCodes.Status402PaymentRequired, new ProRequiredResponse(ProAccess.ProRequiredMessage));
 
     /// <summary>
     /// Queues the quiz for generation from its saved name, description, prompt, question count and linked files.
@@ -56,6 +69,8 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
         if (quiz == null)
             return NotFoundError("Quiz not found.");
 
+        if (quiz.GenerationStatus != GenerationStatus.Pending && !await pro.TryGenerateAsync(userId, ct))
+            return ProRequired();
         if (quiz.GenerationStatus != GenerationStatus.Pending)
         {
             quiz.GenerationStatus = GenerationStatus.Queued;
@@ -113,6 +128,8 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
         var userId = me.Id;
         var quizzes = await db.Quizzes.Where(q => q.UserId == userId && request.QuizIds.Contains(q.Id) && q.GenerationStatus != GenerationStatus.Pending)
             .OrderBy(q => q.Id).ToListAsync(ct);
+        if (quizzes.Count > 0 && !await pro.TryGenerateAsync(userId, ct))
+            return ProRequired();
         foreach (var quiz in quizzes)
             quiz.GenerationStatus = GenerationStatus.Queued;
         await db.SaveChangesAsync(ct);
@@ -194,6 +211,8 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
         if (sets.Count == 0)
             return BadRequestError("Pick at least one study set for the exam to cover.");
 
+        if (!await pro.TryGenerateAsync(userId, ct))
+            return ProRequired();
         var focus = request.Focus?.Trim() ?? "";
         var exam = new Quiz
         {
