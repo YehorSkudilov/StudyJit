@@ -3,7 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "kit": "node scripts/kit.mjs admin",
+    "postinstall": "node scripts/kit.mjs admin",
+    "predev": "node scripts/kit.mjs admin",
     "dev": "next dev",
+    "prebuild": "node scripts/kit.mjs admin",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"

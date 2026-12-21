@@ -13,13 +13,13 @@ const openSans = localFont({
 
 export const metadata: Metadata = {
   title: "StudyJit admin",
-  description: "StudyJit's admin: users, quizzes and quiz generation.",
+  description: "StudyJit's admin: users, StudyJit Pro, generation, bugs and publishing.",
   // Admins only: nothing here for search engines.
   robots: { index: false, follow: false },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#0B0D12",
+  themeColor: "#0A0F1C",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

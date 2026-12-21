@@ -1,18 +1,19 @@
-/* StudyJit admin: a dark palette, like GymBook's admin. */
+/* The app's palette (StudyJit/Resources/Styles/Colors.xaml), like the website - dark only. The rest of the look is the
+   shared admin kit's (src/kit/admin.module.css), the same as Gym Book's admin. */
 :root {
-  --bg: #0b0d12;
-  --surface: #151821;
-  --surface-2: #1d212c;
-  --surface-3: #272c39;
-  --stroke: #2c3240;
+  --bg: #0a0f1c;
+  --surface: #121a2b;
+  --surface-2: #1a2438;
+  --surface-3: #233049;
+  --stroke: #233049;
 
-  --text: #f4f6fb;
-  --text-2: #9aa3b5;
-  --text-3: #626b7e;
+  --text: #e8edf6;
+  --text-2: #8b98b0;
+  --text-3: #5b6780;
 
-  --accent: #3f7dff;
-  --accent-soft: #1a2a4f;
-  --accent-2: #7c5cff;
+  --accent: #4c95f5;
+  --accent-soft: #16284a;
+  --accent-2: #2fd4e6;
   --success: #2ed47a;
   --success-soft: #133526;
   --warning: #ffb020;

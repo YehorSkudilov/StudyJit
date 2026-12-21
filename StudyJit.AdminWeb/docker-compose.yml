@@ -11,6 +11,10 @@ services:
   admin-web:
     build:
       context: .
+      # The shared admin web (AppSkeleton/Web/admin): AppSkeleton is cloned next to this repository on the server
+      # (/opt/AppSkeleton; the Publish workflows keep it up to date).
+      additional_contexts:
+        appskeleton: ../../AppSkeleton
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
     restart: unless-stopped

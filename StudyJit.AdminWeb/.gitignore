@@ -40,3 +40,7 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 !.env.example
+
+# The shared admin web, copied from AppSkeleton by scripts/kit.mjs
+/src/kit/
+/public/auth-callback.html

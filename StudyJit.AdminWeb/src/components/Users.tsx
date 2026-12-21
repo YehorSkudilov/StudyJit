@@ -1,15 +1,16 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { AdminRole, SuperAdminRole, type UserRow } from "@/lib/api";
+import type { UserRow } from "@/lib/api";
 import * as f from "@/lib/format";
 import { Badges, Chips, Head, Status, useAdmin, useLoad } from "./ui";
-import s from "./admin.module.css";
+import s from "@/kit/admin.module.css";
 
 // What the API's filter parameter takes; see AdminController.Users.
 const filters: [string, string | null][] = [
   ["All", null],
   ["New", "new"],
+  ["Pro", "pro"],
   ["Admins", "admins"],
   ["Disabled", "disabled"],
 ];
@@ -32,7 +33,7 @@ export function Users({ filter, create }: { filter: string | null; create: boole
   return (
     <div className={s.stack}>
       <Head title="Users" caption={data ? `${f.number(data.length)}${data.length >= 300 ? "+" : ""} shown, newest first` : undefined} onRefresh={reload}>
-        {!creating && (
+        {!creating && api.can("users.manage") && (
           <button className={s.button} onClick={() => setCreating(true)}>
             New user
           </button>
@@ -64,7 +65,7 @@ export function UserList({ users }: { users: UserRow[] }) {
             <span className={s.rowTitle}>{u.name || u.email}</span>
             <span className={s.small}>
               {u.name ? `${u.email} · ` : ""}
-              {u.quizzes} quizzes · {u.files} files ({f.bytes(u.storageBytes)}) · joined {f.ago(u.createdAt)}
+              {u.quizzes} study sets · {u.files} files ({f.bytes(u.storageBytes)}) · joined {f.ago(u.createdAt)}
             </span>
           </span>
           <Badges user={u} />
@@ -74,13 +75,12 @@ export function UserList({ users }: { users: UserRow[] }) {
   );
 }
 
-/** Makes an account; the admin passes the password on. Only a SuperAdmin can give it a role. */
+/** Makes an account; the admin passes the password on. Admin roles are given on the Access screen. */
 function NewUserForm({ onDone }: { onDone: (id: string | null) => void }) {
   const { api, toast } = useAdmin();
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -94,7 +94,7 @@ function NewUserForm({ onDone }: { onDone: (id: string | null) => void }) {
     setBusy(true);
     setError(null);
     try {
-      const user = await api.createUser({ email: email.trim(), name: name.trim(), password, role });
+      const user = await api.createUser({ email: email.trim(), name: name.trim(), password });
       toast("Account created");
       onDone(user.id);
     } catch (err) {
@@ -107,7 +107,7 @@ function NewUserForm({ onDone }: { onDone: (id: string | null) => void }) {
   return (
     <form className={s.card} onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <h3>New user</h3>
-      <p className={s.small}>They sign in on the website with this email and password; send them both. At least 8 characters.</p>
+      <p className={s.small}>They sign in in the app or on the website with this email and password; send them both. At least 8 characters.</p>
       <input className={s.input} type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
       <input className={s.input} placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} required />
       <div style={{ display: "flex", gap: 8 }}>
@@ -125,17 +125,6 @@ function NewUserForm({ onDone }: { onDone: (id: string | null) => void }) {
           Generate
         </button>
       </div>
-      {api.isSuperAdmin && (
-        <Chips
-          options={[
-            ["Regular user", null],
-            [AdminRole, AdminRole],
-            [SuperAdminRole, SuperAdminRole],
-          ]}
-          value={role}
-          onChange={setRole}
-        />
-      )}
       {error && <p className={s.error}>{error}</p>}
       <div style={{ display: "flex", gap: 8 }}>
         <button className={s.button} disabled={busy}>

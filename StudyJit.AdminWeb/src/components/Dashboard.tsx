@@ -3,14 +3,14 @@
 import * as f from "@/lib/format";
 import { UserList } from "./Users";
 import { Bars, Head, Status, Tiles, useAdmin, useLoad } from "./ui";
-import s from "./admin.module.css";
+import s from "@/kit/admin.module.css";
 
 /** The numbers at a glance; user tiles open the matching users, generation tiles the queue. */
 export function Dashboard() {
   const { api, go } = useAdmin();
   const { data: d, error, busy, reload } = useLoad(() => api.dashboard(), "dashboard");
   const users = (filter: string | null) => () => go(filter ? `#/users?filter=${filter}` : "#/users");
-  const generation = () => go("#/generation");
+  const generation = api.can("generation.view") ? () => go("#/generation") : undefined;
 
   return (
     <div className={s.stack}>
@@ -23,12 +23,13 @@ export function Dashboard() {
               { label: "Users", value: f.number(d.totalUsers), onClick: users(null) },
               { label: "New", value: f.number(d.newUsers7d), note: `7 days · ${f.number(d.newUsers30d)} in 30`, onClick: users("new") },
               { label: "Disabled", value: f.number(d.disabledUsers), note: "can't sign in", onClick: users("disabled") },
-              { label: "Admins", value: f.number(d.admins), note: "Admin or SuperAdmin", onClick: users("admins") },
-              { label: "Quizzes", value: f.number(d.quizzesTotal), note: `${f.number(d.quizzesGenerated)} generated` },
+              { label: "Pro", value: f.number(d.proMembers), note: "bought or given", onClick: users("pro") },
+              { label: "Admins", value: f.number(d.admins), note: "with an admin role", onClick: users("admins") },
+              { label: "Study sets", value: f.number(d.quizzesTotal), note: `${f.number(d.quizzesGenerated)} generated` },
               { label: "Questions", value: f.number(d.questionsTotal) },
               { label: "Files", value: f.number(d.filesTotal), note: f.bytes(d.storageBytes) },
               { label: "In the queue", value: f.number(d.queued + d.generating), note: `${d.generating} generating now`, onClick: generation },
-              { label: "Failed", value: f.number(d.failed), note: "quizzes whose last try failed", onClick: generation },
+              { label: "Failed", value: f.number(d.failed), note: "study sets whose last try failed", onClick: generation },
             ]}
           />
 
@@ -38,7 +39,7 @@ export function Dashboard() {
             <Bars values={d.signupsByDay.map((x) => x.count)} labels={d.signupsByDay.map((x) => f.day(x.date))} />
           </div>
           <div className={s.card}>
-            <h3>Quizzes created</h3>
+            <h3>Study sets created</h3>
             <p className={s.small}>Last {d.quizzesByDay.length} days</p>
             <Bars values={d.quizzesByDay.map((x) => x.count)} labels={d.quizzesByDay.map((x) => f.day(x.date))} />
           </div>

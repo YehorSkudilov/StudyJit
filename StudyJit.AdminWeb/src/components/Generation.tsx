@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import type { QuizRow } from "@/lib/api";
 import * as f from "@/lib/format";
 import { ActionRow, Head, Status, StatusBadge, useAct, useAdmin, useLoad } from "./ui";
-import s from "./admin.module.css";
+import s from "@/kit/admin.module.css";
 
 /** Quiz generation: what's running, the queue in order, recent failures to retry. */
 export function Generation() {
@@ -20,7 +20,7 @@ export function Generation() {
 
   return (
     <div className={s.stack}>
-      <Head title="Generation" caption="Quizzes are generated one at a time, in order." onRefresh={reload} />
+      <Head title="Generation" caption="Study sets and exams the AI is writing, in order." onRefresh={reload} />
       <Status busy={busy && !d} error={error} />
       {d && (
         <>
@@ -43,8 +43,8 @@ export function Generation() {
               <ActionRow
                 key={q.id}
                 title={`${q.name} · ${q.userEmail}`}
-                detail={`${q.files} files · ${q.numQuestions} questions asked · created ${f.date(q.createdAt)} · tap to retry`}
-                disabled={working}
+                detail={`${q.files} files · ${q.numQuestions} questions asked · created ${f.date(q.createdAt)}${api.can("generation.manage") ? " · tap to retry" : ""}`}
+                disabled={working || !api.can("generation.manage")}
                 onClick={() => act(() => api.retryQuiz(q.id), { confirm: `Generate "${q.name}" again?`, done: "Queued" })}
               />
             ))}

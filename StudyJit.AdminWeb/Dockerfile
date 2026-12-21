@@ -1,9 +1,14 @@
-# The web admin: a static Next.js export served by nginx.
-#   docker build -t studyjit-admin-web StudyJit.AdminWeb
+# The web admin: a static Next.js export served by nginx. It builds the shared admin web from AppSkeleton (src/kit, see
+# scripts/kit.mjs), which comes in as the "appskeleton" build context (docker-compose.yml):
+#   docker build --build-context appskeleton=../../AppSkeleton -t studyjit-admin-web StudyJit.AdminWeb
 FROM node:24-alpine AS build
 WORKDIR /app
 
+COPY --from=appskeleton Web /appskeleton/Web
+ENV APPSKELETON_DIR=/appskeleton
+
 COPY package.json package-lock.json ./
+COPY scripts ./scripts
 RUN npm ci
 
 COPY . .
