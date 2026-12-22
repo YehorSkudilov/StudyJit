@@ -31,7 +31,7 @@ export default function ProfilePage() {
           const error = await res.json();
           setMessage({ type: "error", text: error.error || "Failed to load profile" });
         }
-      } catch (err: any) {
+      } catch {
         setMessage({ type: "error", text: "Network error while loading profile" });
       } finally {
         setLoading(false);
@@ -91,7 +91,7 @@ export default function ProfilePage() {
       } else {
         setMessage({ type: "error", text: data.error || "Failed to update profile" });
       }
-    } catch (err: any) {
+    } catch {
       setMessage({ type: "error", text: "Network error while saving profile" });
     } finally {
       setSaving(false);

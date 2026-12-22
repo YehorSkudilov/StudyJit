@@ -2,7 +2,7 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import { BookOpen, ChevronLeft, ChevronRight, Download, Loader2, Maximize2, Minimize2, Presentation, RotateCcw } from "lucide-react";
-import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { downloadFiles } from "@/lib/courses";
@@ -76,22 +76,24 @@ export default function Slides({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =
     setReading({ page: 1, progress: 0 });
     if (!deck || deck.format !== "pdf") return;
     let live = true;
-    let loaded: PDFDocumentProxy | null = null;
+    let task: PDFDocumentLoadingTask | null = null;
     (async () => {
       const [lib, res] = await Promise.all([loadPdfJs(), apiFetch(`/api/items/files/${deck.id}/download`)]);
       if (!res.ok) throw new Error("Couldn't load these slides.");
       const data = new Uint8Array(await res.arrayBuffer());
       if (!live) return;
-      loaded = await lib.getDocument({ data }).promise;
+      // pdf.js 6 closes a document through the task that loaded it.
+      task = lib.getDocument({ data });
+      const loaded = await task.promise;
       if (!live) {
-        loaded.destroy();
+        task.destroy();
         return;
       }
       setDoc(loaded);
     })().catch((e) => live && setError((e as Error).message || "Couldn't open these slides."));
     return () => {
       live = false;
-      loaded?.destroy();
+      task?.destroy();
     };
   }, [deck]);
 

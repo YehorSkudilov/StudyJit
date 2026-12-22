@@ -121,10 +121,11 @@ function Inline({ text, tone }: { text: string; tone: Tone }) {
           <code
             key={i}
             // Short code stays on one line; longer code wraps inside the card (anywhere, as code has few spaces) rather than run off its edge.
+            // break-spaces, not pre-wrap: a space at a line's end moves down instead of hanging past the card's edge with the chip.
             // Inline padding doesn't make a line taller, so a chip keeps it small enough not to reach the lines around it.
             className={`rounded-md bg-surface-2 border border-stroke px-1.5 py-px font-mono text-[0.85em] text-foreground [box-decoration-break:clone] ${
-              part.length <= 30 ? "whitespace-nowrap" : "whitespace-pre-wrap [overflow-wrap:anywhere]"
-            } sheet:py-0 sheet:px-[0.2em] sheet:rounded-sm sheet:border-[0.5px] sheet:whitespace-pre-wrap sheet:[overflow-wrap:anywhere]`}
+              part.length <= 30 ? "whitespace-nowrap" : "whitespace-break-spaces [overflow-wrap:anywhere]"
+            } sheet:py-0 sheet:px-[0.2em] sheet:rounded-sm sheet:border-[0.5px] sheet:whitespace-break-spaces sheet:[overflow-wrap:anywhere]`}
           >
             {part.slice(1, -1)}
           </code>
@@ -227,12 +228,19 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
   const refit = useCallback(() => {
     if (paper && sheetRef.current) setFit(fitToPaper(sheetRef.current, paper));
   }, [paper]);
-  // Sized whenever the sheet or its paper changes, once the fonts are in, and again just before printing.
+  // Sized whenever the sheet or its paper changes, once the fonts are in, whenever its laid-out size settles (cards
+  // can still be growing in after the first paint), and again just before printing.
   useLayoutEffect(refit, [refit, markdown]);
   useEffect(() => {
     document.fonts?.ready.then(refit);
     window.addEventListener("beforeprint", refit);
-    return () => window.removeEventListener("beforeprint", refit);
+    // Measuring puts the sheet's own size back before anything is painted, so this only fires on real changes.
+    const observer = new ResizeObserver(() => refit());
+    if (sheetRef.current) observer.observe(sheetRef.current);
+    return () => {
+      window.removeEventListener("beforeprint", refit);
+      observer.disconnect();
+    };
   }, [refit]);
   // While printing, the page is named after the sheet, so a browser that still prints its header shows that, not the site.
   useEffect(() => {
@@ -394,7 +402,7 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
               // On paper, a card may run on into the next column, so columns fill to the bottom instead of leaving gaps. A card
               // can only be split while it isn't clipped or moving, so its clipping and its slide-in are off there.
               className={`card relative overflow-hidden mb-5 break-inside-avoid print:shadow-none ${
-                dense ? "sheet:overflow-visible sheet:[transform:none!important] sheet:[opacity:1!important] sheet:mb-[0.4em] sheet:rounded-md sheet:break-inside-auto sheet:[box-decoration-break:clone] sheet:shadow-none" : "print:mb-3"
+                dense ? "sheet:overflow-visible sheet:[transform:none]! sheet:[opacity:1]! sheet:mb-[0.4em] sheet:rounded-md sheet:break-inside-auto sheet:[box-decoration-break:clone] sheet:shadow-none" : "print:mb-3"
               }`}
             >
               <div className={`h-1.5 bg-gradient-to-r ${tone.bar} ${dense ? "sheet:h-0.5" : ""}`} />

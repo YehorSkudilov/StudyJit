@@ -1,7 +1,7 @@
 # The StudyJit API, with AppSkeleton (the admin's shared server parts, AppSkeleton.Server) as the "appskeleton" build
 # context (docker-compose.yml):
 #   docker build --build-context appskeleton=../../AppSkeleton -t studyjit-api StudyJit.Api
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
 WORKDIR /app
 EXPOSE 8080
 
@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl ca-
 # Uploaded files (a volume, see docker-compose.yml). Owned by the app's user so a new volume is writable.
 RUN mkdir -p /shared-files && chown "$APP_UID" /shared-files
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
 # The project sits at /src/StudyJit/StudyJit.Api, so ..\..\AppSkeleton (where the csproj looks for it) is /src/AppSkeleton.

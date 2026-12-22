@@ -84,7 +84,7 @@
 		<PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.1" />
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
 		<!-- The study guide and cheat sheet are Markdown, shown as HTML (Src/Services/MarkdownHtml.cs). -->
-		<PackageReference Include="Markdig" Version="1.4.0" />
+		<PackageReference Include="Markdig" Version="1.8.0" />
 		<!-- The database on the device that keeps everything for studying offline (Src/Services/Offline/LocalStore.cs). -->
 		<PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
 	</ItemGroup>
@@ -106,7 +106,7 @@
 		<PackageReference Include="Xamarin.AndroidX.Tracing.Tracing.Ktx" Version="2.0.5" />
 		<PackageReference Include="Xamarin.AndroidX.Collection.Ktx" Version="1.7.0" />
 		<!-- StudyJit Pro through Google Play (Platforms/Android/PlayBillingStore.cs), as in Gym Book. -->
-		<PackageReference Include="Xamarin.Android.Google.BillingClient" Version="9.1.0.2" />
+		<PackageReference Include="Xamarin.Android.Google.BillingClient" Version="9.1.0.3" />
 		<!-- Ads for people without Pro (Platforms/Android/AndroidAds.cs): Google AdMob, and Google's consent form (UMP). -->
 		<PackageReference Include="Xamarin.GooglePlayServices.Ads" Version="125.5.0.1" />
 		<PackageReference Include="Xamarin.Google.UserMessagingPlatform" Version="4.0.0.5" />
