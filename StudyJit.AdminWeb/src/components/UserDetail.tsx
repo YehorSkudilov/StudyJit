@@ -76,7 +76,7 @@ function Detail({ d, reload }: { d: UserDetail; reload: () => void }) {
             <p className={s.caption}>Joined {f.date(u.createdAt)}</p>
           </div>
         </div>
-        <div className={s.chips}>
+        <div className={s.headActions}>
           <a className={s.buttonQuiet} href={`mailto:${u.email}`}>
             Email
           </a>
