@@ -4,7 +4,7 @@ using StudyJit.Api.Data;
 namespace StudyJit.Api.Quizzes;
 
 /// <summary>
-/// Quizzes waiting for generation, worked through one at a time by <see cref="QuizGenerationWorker"/> (each is a slow,
+/// Quizzes waiting for generation, worked through a few at a time by <see cref="QuizGenerationWorker"/> (each is a slow,
 /// paid OpenAI call). The order lives here; each quiz's QueueNumber in the database mirrors it for the web app to show.
 /// </summary>
 public class QuizGenerationQueue(IServiceScopeFactory scopes)
@@ -13,7 +13,7 @@ public class QuizGenerationQueue(IServiceScopeFactory scopes)
     readonly List<int> _waiting = [];
     readonly Dictionary<int, string[]?> _parts = [];
     readonly SemaphoreSlim _signal = new(0);
-    int? _running;
+    readonly HashSet<int> _running = [];
 
     /// <summary>
     /// Queues a quiz unless it's already waiting; returns its place in the queue. A quiz that's generating right now is
@@ -51,28 +51,39 @@ public class QuizGenerationQueue(IServiceScopeFactory scopes)
     /// <summary>The next quiz to generate, and the parts to write (null for everything).</summary>
     public async Task<(int QuizId, string[]? Parts)> DequeueAsync(CancellationToken ct)
     {
-        await _signal.WaitAsync(ct);
-        lock (_lock)
+        while (true)
         {
-            var next = _waiting[0];
-            _waiting.RemoveAt(0);
-            _parts.Remove(next, out var parts);
-            _running = next;
-            return (next, parts);
+            lock (_lock)
+            {
+                // Never the same quiz twice at once (it's queued again while it runs, to pick up changes): that one
+                // waits until the run in progress is done.
+                var at = _waiting.FindIndex(id => !_running.Contains(id));
+                if (at >= 0)
+                {
+                    var next = _waiting[at];
+                    _waiting.RemoveAt(at);
+                    _parts.Remove(next, out var parts);
+                    _running.Add(next);
+                    return (next, parts);
+                }
+            }
+            // Released whenever a quiz is queued or one finishes; it counts, so no wake-up is missed.
+            await _signal.WaitAsync(ct);
         }
     }
 
-    public void Finished()
+    public void Finished(int quizId)
     {
         lock (_lock)
-            _running = null;
+            _running.Remove(quizId);
+        _signal.Release();
     }
 
     /// <summary>What's running and what's waiting, in order.</summary>
-    public (int? Running, int[] Waiting) Snapshot()
+    public (int[] Running, int[] Waiting) Snapshot()
     {
         lock (_lock)
-            return (_running, _waiting.ToArray());
+            return (_running.ToArray(), _waiting.ToArray());
     }
 
     /// <summary>Writes each waiting quiz's place to the database.</summary>
@@ -93,9 +104,34 @@ public class QuizGenerationQueue(IServiceScopeFactory scopes)
     }
 }
 
-/// <summary>Generates queued quizzes one after another. At startup it picks up quizzes left queued or running by a restart.</summary>
+/// <summary>Generates queued quizzes, a few at a time. At startup it picks up quizzes left queued or running by a restart.</summary>
 public class QuizGenerationWorker(QuizGenerationQueue queue, IServiceScopeFactory scopes, ILogger<QuizGenerationWorker> log) : BackgroundService
 {
+    /// <summary>How many quizzes generate at the same time.</summary>
+    const int Concurrency = 3;
+
+    async Task RunAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var (quizId, parts) = await queue.DequeueAsync(stoppingToken);
+            try
+            {
+                await queue.RenumberAsync(stoppingToken);
+                using var scope = scopes.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<QuizGenerator>().GenerateAsync(quizId, parts, stoppingToken);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.LogError(e, "Generating quiz {QuizId} failed unexpectedly.", quizId);
+            }
+            finally
+            {
+                queue.Finished(quizId);
+            }
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -116,24 +152,9 @@ public class QuizGenerationWorker(QuizGenerationQueue queue, IServiceScopeFactor
                 }
             }
 
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                var (quizId, parts) = await queue.DequeueAsync(stoppingToken);
-                try
-                {
-                    await queue.RenumberAsync(stoppingToken);
-                    using var scope = scopes.CreateScope();
-                    await scope.ServiceProvider.GetRequiredService<QuizGenerator>().GenerateAsync(quizId, parts, stoppingToken);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    log.LogError(e, "Generating quiz {QuizId} failed unexpectedly.", quizId);
-                }
-                finally
-                {
-                    queue.Finished();
-                }
-            }
+            // A few at once: each mostly waits on OpenAI, so a batch of study sets (e.g. regenerating a whole course)
+            // finishes several times sooner. Rate limits are retried (see OpenAiQuizClient).
+            await Task.WhenAll(Enumerable.Range(0, Concurrency).Select(_ => RunAsync(stoppingToken)));
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

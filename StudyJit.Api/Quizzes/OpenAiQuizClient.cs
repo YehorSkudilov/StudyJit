@@ -75,9 +75,9 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
 
     /// <summary>What applies to every part; each part's own instructions follow (see <see cref="PartInstructions"/>).</summary>
     const string Instructions = """
-        You are an expert teacher preparing study material for a student revising. Base everything on the attached
-        material when there is any (search it with file_search), otherwise on the topic, and write in the language of the
-        material. Each part below feeds a different way of studying, so write each one for its own format.
+        You are an expert teacher preparing study material for a student revising. Base everything on the material
+        given when there is any, otherwise on the topic, and write in the language of the material. Each part below
+        feeds a different way of studying, so write each one for its own format.
 
         Everything must stand on its own: the student sees one item at a time, without the slides or notes. Never write
         "in the slides", "in the lecture", "shown above", "the example", "Figure 2", "the code below" or anything else
@@ -162,8 +162,12 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
     };
 
     /// <summary>The shared instructions and those of the parts being written.</summary>
-    static string InstructionsFor(string[] parts) =>
-        string.Join("\n\n", parts.Select(p => PartInstructions[p]).Prepend(Instructions));
+    static string InstructionsFor(string[] parts, bool searching) =>
+        string.Join("\n\n", parts.Select(p => PartInstructions[p])
+            .Prepend(searching
+                ? "Some of the material is in attached files: search them with file_search, as well as reading what's given inline."
+                : "All of the material is given in the request below; there's nothing to search.")
+            .Prepend(Instructions));
 
     /// <summary>Writes the study material, reporting how far it has got through <paramref name="report"/> as it goes.</summary>
     public async Task<GeneratedQuiz> GenerateAsync(QuizSource source, Action<Func<GenerationProgressDto, GenerationProgressDto>> report, CancellationToken ct)
@@ -175,19 +179,26 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         string? vectorStoreId = null;
         try
         {
+            // Only files with no text to read on this server (e.g. scans), or past what fits in the request, get here;
+            // they're uploaded all at once.
             report(p => p with { Stage = "reading", FilesTotal = source.Documents.Count });
-            foreach (var path in source.Documents)
+            var uploads = await Task.WhenAll(source.Documents.Select(async path =>
             {
                 try
                 {
-                    fileIds.Add(await UploadAsync(path, ct));
+                    return await UploadAsync(path, ct);
                 }
                 catch (HttpRequestException e)
                 {
                     log.LogWarning(e, "Couldn't upload {File} to OpenAI; generating without it.", Path.GetFileName(path));
+                    return null;
                 }
-                report(p => p with { FilesDone = p.FilesDone + 1 });
-            }
+                finally
+                {
+                    report(p => p with { FilesDone = p.FilesDone + 1 });
+                }
+            }));
+            fileIds.AddRange(uploads.OfType<string>());
             if (fileIds.Count > 0)
             {
                 report(p => p with { Stage = "indexing" });
@@ -198,9 +209,10 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
             // One request per group of parts, all at once: the AI writes at a fixed speed, so a generation takes about
             // as long as its longest part instead of all of them end to end. Every request shares the same instructions
             // and material up front (so OpenAI's prompt cache can reuse it) and ends by naming its own parts.
-            var instructions = InstructionsFor(source.Parts);
+            var instructions = InstructionsFor(source.Parts, vectorStoreId != null);
             var request = Request(source, vectorStoreId != null);
-            var groups = PartGroups.Select(g => g.Where(source.Parts.Contains).ToArray()).Where(g => g.Length > 0).ToArray();
+            var jobs = Jobs(source);
+            var groups = jobs.Select(j => j.Parts).ToArray();
             var written = groups.Select(_ => new System.Text.StringBuilder()).ToArray();
             var finished = new bool[groups.Length];
             var gate = new object();
@@ -215,8 +227,10 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
                         return;
                     lastCount.Restart();
                     var texts = written.Select(w => w.ToString()).ToArray();
-                    var done = groups.Where((_, i) => finished[i]).SelectMany(g => g).ToArray();
-                    var writing = groups.Where((_, i) => !finished[i] && texts[i].Length > 0).SelectMany(g => g).ToArray();
+                    // A part split over several requests (the questions) is done once all of them are.
+                    var done = source.Parts.Where(part => groups.Select((g, i) => (g, i)).Where(x => x.g.Contains(part)).All(x => finished[x.i])).ToArray();
+                    var writing = source.Parts.Where(part => !done.Contains(part)
+                        && groups.Select((g, i) => (g, i)).Any(x => x.g.Contains(part) && texts[x.i].Length > 0)).ToArray();
                     report(p => Counted(p, string.Concat(texts), writing, done));
                 }
             }
@@ -231,7 +245,8 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
                     content.Add(new JsonObject
                     {
                         ["type"] = "input_text",
-                        ["text"] = $"This request writes only: {string.Join(", ", groups[i])}. The other parts are written separately.",
+                        ["text"] = $"This request writes only: {string.Join(", ", groups[i])}. The other parts are written separately."
+                            + (jobs[i].Focus is { } focus ? "\n" + focus : ""),
                     });
                 var body = new JsonObject
                 {
@@ -292,9 +307,16 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
                 throw new QuizGenerationException("The AI ran into a problem. Please try again.", failure);
             }
 
+            // The questions' batches are put back together in order; every other part comes from one request.
             var merged = new JsonObject();
             foreach (var part in tasks.Select(t => t.Result.AsObject()).SelectMany(o => o.ToList()))
-                merged[part.Key] = part.Value?.DeepClone();
+            {
+                if (merged[part.Key] is JsonArray list && part.Value is JsonArray more)
+                    foreach (var item in more)
+                        list.Add(item?.DeepClone());
+                else
+                    merged[part.Key] = part.Value?.DeepClone();
+            }
             return Check(merged.ToJsonString(), source.Parts);
         }
         finally
@@ -395,6 +417,49 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
         [QuizPart.Questions], [QuizPart.CheatSheet], [QuizPart.TrueFalse], [QuizPart.ShortAnswers], [QuizPart.WrittenAnswers],
         [QuizPart.Summary, QuizPart.Terms],
     ];
+
+    /// <summary>One request: the parts it writes and, for a batch of the questions, which share of the material it covers.</summary>
+    record Job(string[] Parts, string? Focus = null);
+
+    /// <summary>Below this much material (characters), the questions are written in one go; there's too little to share out.</summary>
+    const int SplitQuestionsAbove = 12_000;
+    const int QuestionBatches = 3;
+
+    /// <summary>
+    /// The requests to send, all at once. The questions take longest by far (up to 80 of them), so on more than a little
+    /// material they're shared out over a few requests, each covering its own part of it: on an exam, its own study sets;
+    /// otherwise its own third of the material, in order. Together they still cover all of it, about three times as fast.
+    /// </summary>
+    static Job[] Jobs(QuizSource source)
+    {
+        var jobs = PartGroups.Select(g => g.Where(source.Parts.Contains).ToArray()).Where(g => g.Length > 0)
+            .Select(g => new Job(g)).ToList();
+        var questions = jobs.FindIndex(j => j.Parts is [QuizPart.Questions]);
+        var material = source.Texts.Sum(t => t.Text.Length) + source.Documents.Count * SplitQuestionsAbove;
+        if (questions < 0 || material < SplitQuestionsAbove)
+            return [.. jobs];
+
+        var cap = MaxQuestions / QuestionBatches;
+        var share = $"Share out the questions as the instructions say, but for this share only, and write no more than {cap}.";
+        List<string> focuses;
+        if (source.IsExam && source.SetNames.Count >= 2)
+        {
+            var batches = Math.Min(QuestionBatches, source.SetNames.Count);
+            focuses = Enumerable.Range(0, batches)
+                .Select(b => source.SetNames.Where((_, i) => i * batches / source.SetNames.Count == b).ToList())
+                .Select(sets => $"The questions are written in {batches} batches. This batch writes questions ONLY on these study sets, covering them completely: {string.Join("; ", sets)}. {share}")
+                .ToList();
+        }
+        else
+        {
+            string[] thirds = ["first", "middle", "last"];
+            focuses = thirds.Select(t => $"The questions are written in {QuestionBatches} batches, one per third of the material in the order it's given. This batch writes questions ONLY on the {t} third, covering it completely; the other batches cover the rest. {share}")
+                .ToList();
+        }
+        jobs.RemoveAt(questions);
+        jobs.InsertRange(questions, focuses.Select(f => new Job([QuizPart.Questions], f)));
+        return [.. jobs];
+    }
 
     /// <summary>
     /// How many items each part has so far, read off the requests' partial JSON (together), and which parts are being
@@ -689,6 +754,8 @@ public partial class OpenAiQuizClient(HttpClient http, OpenAiOptions options, IL
                 continue;
             kept.Add(new GeneratedQuestion(q.Question.Trim(), opts, correct, q.Explanation?.Trim() ?? ""));
         }
+        // Batches covering neighbouring parts of the material can ask the same thing.
+        kept = kept.DistinctBy(q => q.Question, StringComparer.OrdinalIgnoreCase).ToList();
         if (kept.Count == 0 && parts.Contains(QuizPart.Questions))
             throw new QuizGenerationException("The AI didn't write any usable questions. Please try again.");
 

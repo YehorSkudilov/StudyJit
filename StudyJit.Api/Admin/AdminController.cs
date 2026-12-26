@@ -250,19 +250,19 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
         return Ok(Success());
     }
 
-    /// <summary>What the generator is doing: the running quiz, the queue in order, and the latest failures.</summary>
+    /// <summary>What the generator is doing: the running quizzes, the queue in order, and the latest failures.</summary>
     [HttpGet("generation")]
     [Authorize(Policy = P + AdminPermissions.Generation)]
     [ProducesResponseType<GenerationResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Generation(CancellationToken ct)
     {
         var (running, waiting) = queue.Snapshot();
-        var listed = waiting.Append(running ?? 0).ToArray();
+        var listed = waiting.Concat(running).ToArray();
         var rows = await QuizRows(db.Quizzes.Where(q => listed.Contains(q.Id)), ct);
         var failed = await QuizRows(db.Quizzes.Where(q => q.GenerationStatus == GenerationStatus.Failed).OrderByDescending(q => q.Id).Take(30), ct);
         return Ok(new GenerationResponse(
             openAi.IsConfigured,
-            rows.Where(r => r.Id == running).ToList(),
+            running.Select(id => rows.FirstOrDefault(r => r.Id == id)).OfType<AdminQuizRow>().ToList(),
             waiting.Select(id => rows.FirstOrDefault(r => r.Id == id)).OfType<AdminQuizRow>().ToList(),
             failed));
     }

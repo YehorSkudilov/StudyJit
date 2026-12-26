@@ -18,6 +18,11 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
 
     /// <summary>Most text inlined from one file, and images sent, so a request stays within the model's limits.</summary>
     const int MaxTextChars = 150_000;
+    /// <summary>
+    /// Most text put straight into the request in all (about 150k tokens): PDFs, Word and PowerPoint files read here
+    /// count towards it, and any past it go to OpenAI's file search instead, as do files with no text to read here.
+    /// </summary>
+    const int MaxInlineChars = 600_000;
     const long MaxImageBytes = 10 * 1024 * 1024;
     const int MaxImages = 10;
 
@@ -66,21 +71,34 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
                 source.Texts.Add(($"Study guide: {set.Name}", set.Summary!));
             foreach (var set in sources.Where(s => !string.IsNullOrWhiteSpace(s.CheatSheet)))
                 source.Texts.Add(($"Cheat sheet: {set.Name}", set.CheatSheet!));
-            foreach (var file in files)
+            // Documents are read here, all at once (a big PDF takes a moment), so their text goes straight into the request.
+            var present = files.Where(f => File.Exists(f.Path)).OrderBy(f => NaturalKey(f.Name), StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var missing in files.Except(present))
+                log.LogWarning("Quiz {QuizId}: {File} is missing on disk.", quizId, missing.Path);
+            var documentTexts = await Task.WhenAll(present.Select(f => DocumentExtensions.Contains(Path.GetExtension(f.Name).ToLowerInvariant())
+                ? Task.Run(() => DocumentText.Read(f.Path), ct)
+                : Task.FromResult<string?>(null)));
+            var inlined = source.Texts.Sum(t => t.Text.Length);
+            foreach (var (file, documentText) in present.Zip(documentTexts))
             {
-                if (!File.Exists(file.Path))
-                {
-                    log.LogWarning("Quiz {QuizId}: {File} is missing on disk.", quizId, file.Path);
-                    continue;
-                }
                 var ext = Path.GetExtension(file.Name).ToLowerInvariant();
                 if (TextExtensions.Contains(ext))
                 {
                     var text = await File.ReadAllTextAsync(file.Path, ct);
                     source.Texts.Add((file.Name, text.Length > MaxTextChars ? text[..MaxTextChars] : text));
+                    inlined += Math.Min(text.Length, MaxTextChars);
                 }
                 else if (DocumentExtensions.Contains(ext))
-                    source.Documents.Add(file.Path);
+                {
+                    // Whole or not at all: one that won't fit is searched through OpenAI instead, so none of it is lost.
+                    if (documentText != null && inlined + documentText.Length <= MaxInlineChars)
+                    {
+                        source.Texts.Add((file.Name, documentText));
+                        inlined += documentText.Length;
+                    }
+                    else
+                        source.Documents.Add(file.Path);
+                }
                 else if (ImageTypes.TryGetValue(ext, out var mime) && file.Size <= MaxImageBytes && source.Images.Count < MaxImages)
                     source.Images.Add((mime, await File.ReadAllBytesAsync(file.Path, ct)));
                 // Audio and video aren't read (yet).
