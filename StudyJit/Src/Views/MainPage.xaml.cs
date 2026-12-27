@@ -72,7 +72,11 @@ public partial class MainPage : ContentPage
         try
         {
             await _sync.SyncNowAsync();
-            if (_current?.Page is TabView tab)
+            if (_current?.Page is not TabView tab)
+                return;
+            if (HasNewDownload())
+                tab.ShowSaved();
+            else
                 await tab.RefreshAsync();
         }
         catch (Exception)
@@ -159,9 +163,17 @@ public partial class MainPage : ContentPage
     }
 
     /// <summary>
-    /// Every tab fetches again (signed in as someone else, or signed out); the one on screen at once, the others when
-    /// they're next shown.
+    /// Every tab empties (signed in as someone else, or signed out): the one on screen fetches again with
+    /// <see cref="ReloadAll"/>, the others when they're next shown.
     /// </summary>
+    public static void ForgetAll()
+    {
+        if (_instance?.TryGetTarget(out var page) == true)
+            foreach (var tab in page._tabs)
+                ((TabView)tab.Page).Forget();
+    }
+
+    /// <summary>The tab on screen fetches again.</summary>
     public static void ReloadAll()
     {
         if (_instance?.TryGetTarget(out var page) == true && page._visible)
@@ -217,14 +229,29 @@ public partial class MainPage : ContentPage
     void OnSynced(object? sender, EventArgs e)
     {
         UpdateOfflineBar();
-        if (_visible && !_refreshing)
+        if (!_visible || _refreshing)
+            return;
+        if (HasNewDownload())
+            (_current?.Page as TabView)?.ShowSaved();
+        else
             _current?.Page.Load();
     }
 
-    void UpdateOfflineBar()
+    DateTimeOffset _shownDownload;
+
+    /// <summary>Everything has been downloaded since this was last asked: the tab can show that, with nothing more to fetch.</summary>
+    bool HasNewDownload()
+    {
+        if (_sync.DownloadedAt == _shownDownload)
+            return false;
+        _shownDownload = _sync.DownloadedAt;
+        return _shownDownload != default;
+    }
+
+    async void UpdateOfflineBar()
     {
         OfflineBar.IsVisible = _connection.IsOffline;
-        var pending = _sync.Pending;
+        var pending = await Task.Run(() => _sync.Pending);
         OfflineText.Text = pending > 0 ? $"Offline · {pending} to sync" : "Offline · studying from this device";
         foreach (var tab in _tabs)
             ((TabView)tab.Page).BottomInset = _connection.IsOffline ? 70 : 20;

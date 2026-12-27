@@ -20,13 +20,13 @@ export default function Guide({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
 
   return (
     <StudyShell mode="Study guide" title={quiz.name} onExit={onExit}>
-      <div className="grid lg:grid-cols-[1fr_22rem] gap-6 items-start">
-        <motion.article initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="card p-6 sm:p-10">
+      <div className="grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_22rem] gap-6 items-start">
+        <motion.article initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="card p-5 sm:p-10 min-w-0">
           <div className="flex items-center gap-3 mb-6">
-            <span className="w-11 h-11 rounded-2xl bg-gradient-to-br from-slate-600 to-slate-400 text-white flex items-center justify-center">
+            <span className="w-11 h-11 rounded-2xl bg-gradient-to-br from-slate-600 to-slate-400 text-white flex items-center justify-center flex-shrink-0">
               <BookOpenText className="w-5 h-5" />
             </span>
-            <h1 className="text-2xl sm:text-3xl font-extrabold">{quiz.name}</h1>
+            <h2 className="min-w-0 break-words text-2xl sm:text-3xl font-extrabold">{quiz.name}</h2>
           </div>
           {quiz.summary ? (
             <Markdown text={quiz.summary} />
@@ -47,7 +47,7 @@ export default function Guide({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
             <h2 className="font-bold text-lg">Key terms</h2>
             <div className="relative mt-3">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted" />
-              <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search terms" className="input pl-10 py-2" />
+              <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search terms" aria-label="Search terms" className="input pl-10 py-2" />
             </div>
             <dl className="mt-4 overflow-y-auto flex flex-col gap-3 pr-1">
               {terms.map((t) => (

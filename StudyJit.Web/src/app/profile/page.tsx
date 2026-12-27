@@ -1,6 +1,8 @@
 "use client";
-import { apiFetch } from "@/lib/api";
-import { useState, useEffect } from "react";
+import { apiFetch, keepSession } from "@/lib/api";
+import { usePageTitle } from "@/lib/hooks";
+import LoadError from "@/components/ui/LoadError";
+import { useState, useEffect, useCallback } from "react";
 
 export default function ProfilePage() {
   const [profile, setProfile] = useState({
@@ -11,16 +13,23 @@ export default function ProfilePage() {
     newPassword: "",
     confirmPassword: "",
   });
+  const [savedEmail, setSavedEmail] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  useEffect(() => {
+  const [loadError, setLoadError] = useState("");
+  usePageTitle("Profile");
+
+  const load = useCallback(() => {
+    setLoading(true);
+    setLoadError("");
     (async () => {
       try {
         const res = await apiFetch("/api/users");
         if (res.ok) {
           const data = await res.json();
+          setSavedEmail(data.email || "");
           setProfile((prev) => ({
             ...prev,
             name: data.name || "",
@@ -28,16 +37,20 @@ export default function ProfilePage() {
             bio: data.bio || "",
           }));
         } else {
-          const error = await res.json();
-          setMessage({ type: "error", text: error.error || "Failed to load profile" });
+          const error = await res.json().catch(() => null);
+          setLoadError(error?.error || "Failed to load profile");
         }
       } catch {
-        setMessage({ type: "error", text: "Network error while loading profile" });
+        setLoadError("Network error while loading profile");
       } finally {
         setLoading(false);
       }
     })();
   }, []);
+  useEffect(load, [load]);
+
+  // A new email is what a forgotten password is reset with, so it needs the password.
+  const newEmail = profile.email.trim().toLowerCase() !== savedEmail.toLowerCase();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,6 +78,12 @@ export default function ProfilePage() {
       }
     }
 
+    if (newEmail && !profile.currentPassword) {
+      setMessage({ type: "error", text: "Enter your current password to change your email" });
+      setSaving(false);
+      return;
+    }
+
     try {
       const res = await apiFetch("/api/users", {
         method: "PATCH",
@@ -81,6 +100,8 @@ export default function ProfilePage() {
       const data = await res.json();
 
       if (res.ok) {
+        keepSession(data.session);
+        setSavedEmail(profile.email.trim());
         setMessage({ type: "success", text: data.message || "Profile updated successfully!" });
         setProfile((prev) => ({
           ...prev,
@@ -109,6 +130,14 @@ export default function ProfilePage() {
     );
   }
 
+  // An empty form would save over what's there.
+  if (loadError)
+    return (
+      <div className="page mx-auto max-w-xl px-4 py-16">
+        <LoadError message={loadError} onRetry={load} />
+      </div>
+    );
+
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col items-center justify-center px-6 py-12">
       <div className="card p-8 w-full max-w-2xl">
@@ -118,6 +147,7 @@ export default function ProfilePage() {
 
         {message && (
           <div
+            role={message.type === "error" ? "alert" : "status"}
             className={`mb-6 p-4 rounded-lg ${
               message.type === "success"
                 ? "bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-200 border border-green-300 dark:border-green-700"
@@ -155,6 +185,7 @@ export default function ProfilePage() {
               className="input"
               required
             />
+            {newEmail && <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">Enter your current password below to change it.</p>}
           </div>
 
           <div>

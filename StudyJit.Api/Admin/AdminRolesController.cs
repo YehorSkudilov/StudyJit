@@ -28,7 +28,8 @@ public record SetRolesRequest(List<string>? Roles);
 /// <summary>
 /// The web admin's Access tab: roles and what each may see and do (<see cref="AdminPermissions"/>), and who has which
 /// (any number each: <see cref="SetRoles"/>). SuperAdmin can't be changed; nobody changes a role they have themselves
-/// (but a SuperAdmin), or their own roles, so nobody can give themselves more.
+/// (but a SuperAdmin), or their own roles, and nobody but a SuperAdmin handles a role that allows more than they may do
+/// themselves (<see cref="BeyondMineAsync"/>), so nobody can give themselves more, through another account either.
 /// </summary>
 [ApiController]
 [Route("api/admin")]
@@ -64,6 +65,8 @@ public partial class AdminRolesController(ApiDbContext db, AdminAccess access, T
     {
         if (Invalid(request, out var name, out var permissions) is { } problem)
             return problem;
+        if (await BeyondMineAsync([new AdminRoleInfo(name, request.FullAccess, permissions.ToHashSet())], ct) is { } beyond)
+            return beyond;
         if (await db.AdminRoles.AnyAsync(r => r.Name.ToLower() == name.ToLower(), ct))
             return Problem(409, $"There's already a role called {name}.");
         var now = time.GetUtcNow();
@@ -90,6 +93,8 @@ public partial class AdminRolesController(ApiDbContext db, AdminAccess access, T
             return refused;
         if (Invalid(request, out var newName, out var permissions) is { } problem)
             return problem;
+        if (await BeyondMineAsync([Info(role), new AdminRoleInfo(newName, request.FullAccess, permissions.ToHashSet())], ct) is { } beyond)
+            return beyond;
         if (role.BuiltIn && newName != role.Name)
             return Problem(400, $"{role.Name} is built in: it keeps its name.");
         if (newName != role.Name && await db.AdminRoles.AnyAsync(r => r.Name.ToLower() == newName.ToLower() && r.Name != role.Name, ct))
@@ -135,6 +140,8 @@ public partial class AdminRolesController(ApiDbContext db, AdminAccess access, T
             return Problem(400, $"{role.Name} is built in and can't be deleted.");
         if (await UnchangeableAsync(role, ct) is { } refused)
             return refused;
+        if (await BeyondMineAsync([Info(role)], ct) is { } beyond)
+            return beyond;
         var members = await db.AdminUserRoles.CountAsync(r => r.RoleName == role.Name, ct);
         if (members > 0)
             return Problem(409, $"{members} {(members == 1 ? "person has" : "people have")} this role. Take it off them first.");
@@ -194,6 +201,10 @@ public partial class AdminRolesController(ApiDbContext db, AdminAccess access, T
         var isSuper = (await access.OfAsync(User, ct))?.IsSuperAdmin == true;
         if (!isSuper && (wanted.Contains(AdminRoles.SuperAdmin) || current.Any(r => r.RoleName == AdminRoles.SuperAdmin)))
             return Problem(403, "Only a SuperAdmin can make someone a SuperAdmin or change a SuperAdmin's roles.");
+        // The roles given and the ones taken away; the rest stay as they are.
+        var had = current.Select(r => r.RoleName).ToList();
+        if (await BeyondMineAsync([.. wanted.Except(had).Concat(had.Except(wanted)).Select(n => all.GetValueOrDefault(n)).OfType<AdminRoleInfo>()], ct) is { } beyond)
+            return beyond;
         db.AdminUserRoles.RemoveRange(current.Where(r => !wanted.Contains(r.RoleName)));
         db.AdminUserRoles.AddRange(wanted.Where(n => current.All(r => r.RoleName != n)).Select(n => new AdminUserRole { UserId = id, RoleName = n }));
         await db.SaveChangesAsync(ct);
@@ -212,6 +223,19 @@ public partial class AdminRolesController(ApiDbContext db, AdminAccess access, T
             return Problem(403, "That's one of your own roles: someone else with Manage admin access (or a SuperAdmin) has to change it.");
         return null;
     }
+
+    /// <summary>Refuses, for anyone but a SuperAdmin, roles that allow something the caller may not do themselves.</summary>
+    async Task<ObjectResult?> BeyondMineAsync(IEnumerable<AdminRoleInfo> roles, CancellationToken ct)
+    {
+        var mine = await access.OfAsync(User, ct);
+        if (mine == null)
+            return Problem(403, "This account no longer has admin access.");
+        return mine.IsSuperAdmin || roles.All(mine.Covers)
+            ? null
+            : Problem(403, "That role allows more than yours do. Someone with that access (or a SuperAdmin) has to do this.");
+    }
+
+    static AdminRoleInfo Info(AdminRoleDefinition r) => new(r.Name, r.FullAccess, r.Permissions.ToHashSet());
 
     ObjectResult? Invalid(AdminRoleRequest request, out string name, out List<string> permissions)
     {

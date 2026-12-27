@@ -16,8 +16,9 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
     int _id;
     bool _loaded;
     Course? _course;
+    string? _color;
+    Snapshot? _shown;
     List<CourseFolder> _folders = [];
-    IDispatcherTimer? _poll;
 
     public ObservableCollection<QuizItem> Sets { get; } = [];
     public ObservableCollection<QuizItem> Exams { get; } = [];
@@ -81,12 +82,10 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
     [RelayCommand]
     void ShowSection(string section) => Section = int.Parse(section);
 
-    public override async Task OnAppearingAsync()
-    {
-        if (_id == 0)
-            return;
-        await LoadAsync(Cached, FetchAsync, Show, !_loaded);
-    }
+    // The files' rows are made when they're first looked at: a course can have hundreds.
+    partial void OnSectionChanged(int value) => _ = ShowFilesAsync();
+
+    protected override Task OnAppearingAsync() => _id == 0 ? Task.CompletedTask : LoadCoreAsync();
 
     record Snapshot(Course Course, List<QuizSummary> Quizzes, List<CourseFile> Files, List<CourseFolder> Folders);
 
@@ -103,11 +102,36 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
         return new(await courseTask, await quizzesTask, await filesTask, await foldersTask);
     }
 
-    Task LoadCoreAsync() => LoadAsync(Cached, FetchAsync, Show, false);
+    Task LoadCoreAsync() => LoadAsync(Cached, FetchAsync, Show, !_loaded);
+
+    // While something is generated: just the study sets, and the rest once one is done.
+    async Task PollAsync()
+    {
+        try
+        {
+            var before = _shown!;
+            var quizzes = await data.QuizzesAsync(_id);
+            // Loaded again meanwhile: that's newer.
+            if (_shown != before)
+                return;
+            if (Running(quizzes) == Running(before.Quizzes))
+                Show(before with { Quizzes = quizzes });
+            else
+                await LoadCoreAsync();
+        }
+        catch (Exception)
+        {
+            // The next one tries again.
+        }
+    }
+
+    static int Running(List<QuizSummary> quizzes) => quizzes.Count(q => GenerationStatus.IsRunning(q.GenerationStatus));
 
     void Show(Snapshot snapshot)
     {
         var (course, quizzes, files, folders) = snapshot;
+        var hasNewFiles = _shown == null || _shown.Files != files || _shown.Folders != folders;
+        _shown = snapshot;
         _folders = folders;
         _course = course;
         _loaded = true;
@@ -115,7 +139,8 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
         Title = course.Name;
         Code = course.Code.Length > 0 ? course.Code : "Course";
         Term = course.Term;
-        Gradient = CourseColors.Gradient(course.Color);
+        if (_color != course.Color || Gradient == null)
+            Gradient = CourseColors.Gradient(_color = course.Color);
         Summary = string.Join(" · ", new[]
         {
             course.Term,
@@ -124,48 +149,60 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
         }.Where(p => p.Length > 0));
 
         QuizItem Item(QuizSummary q) => new(q, null, course.Color, new AsyncRelayCommand(() => GoTo($"{Routes.Set}?id={q.Id}")));
-        Sets.Clear();
-        foreach (var q in quizzes.Where(q => !q.IsExam).OrderBy(q => q.Name, StringComparer.CurrentCultureIgnoreCase))
-            Sets.Add(Item(q));
-        Exams.Clear();
-        foreach (var q in quizzes.Where(q => q.IsExam))
-            Exams.Add(Item(q));
+        Sets.Show(quizzes.Where(q => !q.IsExam).OrderBy(q => q.Name, StringComparer.CurrentCultureIgnoreCase).Select(Item).ToList(),
+            i => i.Quiz.Id, (old, now) => old.Update(now));
+        Exams.Show(quizzes.Where(q => q.IsExam).Select(Item).ToList(), i => i.Quiz.Id, (old, now) => old.Update(now));
         NoSets = Sets.Count == 0;
         NoExams = Exams.Count == 0;
-
-        Folders.Clear();
-        FileItem File(CourseFile f) => new(f, new AsyncRelayCommand(() => FileMenuAsync(f)));
-        foreach (var folder in _folders)
-            Folders.Add(new(folder.Name, folder.Id, files.Where(f => f.FolderId == folder.Id).Select(File).ToList(),
-                new AsyncRelayCommand(() => FolderMenuAsync(folder))));
-        var loose = files.Where(f => f.FolderId == null || _folders.All(x => x.Id != f.FolderId)).Select(File).ToList();
-        if (loose.Count > 0)
-            Folders.Add(new(_folders.Count > 0 ? "Not in a folder" : "Files", null, loose, null));
         NoFiles = files.Count == 0;
+        if (hasNewFiles)
+            _ = ShowFilesAsync();
 
-        if (quizzes.Any(q => GenerationStatus.IsRunning(q.GenerationStatus)))
-            StartPolling();
-        else
-            StopPolling();
+        PollWhile(Running(quizzes) > 0, TimeSpan.FromSeconds(4), PollAsync);
     }
 
-    void StartPolling()
+    /// <summary>File rows made in one go: about a screenful, so the page doesn't stand still while a long list comes up.</summary>
+    const int RowsAtOnce = 12;
+
+    Snapshot? _filesOf;
+
+    async Task ShowFilesAsync()
     {
-        if (_poll != null)
+        if (!IsFilesTab || _shown is not { } snapshot || _filesOf == snapshot)
             return;
-        _poll = Application.Current!.Dispatcher.CreateTimer();
-        _poll.Interval = TimeSpan.FromSeconds(4);
-        _poll.Tick += async (_, _) => await LoadCoreAsync();
-        _poll.Start();
+        _filesOf = snapshot;
+        var files = snapshot.Files;
+        FileItem Row(CourseFile f) => new(f, new AsyncRelayCommand(() => FileMenuAsync(f.Id)));
+        var groups = _folders.Select(folder => new FolderGroup(folder.Name, folder.Id, files.Where(f => f.FolderId == folder.Id).Select(Row).ToList(),
+            new AsyncRelayCommand(() => FolderMenuAsync(folder.Id)))).ToList();
+        var loose = files.Where(f => f.FolderId == null || _folders.All(x => x.Id != f.FolderId)).Select(Row).ToList();
+        if (loose.Count > 0)
+            groups.Add(new(_folders.Count > 0 ? "Not in a folder" : "Files", null, loose, null));
+        Folders.Show(groups, g => g.FolderId ?? 0, (old, now) => old.Update(now));
+
+        var made = 0;
+        foreach (var group in Folders.ToList())
+            do
+            {
+                made += group.Fill(RowsAtOnce - made);
+                if (made < RowsAtOnce)
+                    continue;
+                made = 0;
+                await Task.Delay(15);
+                // Files changed meanwhile, or the page has gone: these rows are for nobody.
+                if (_filesOf != snapshot)
+                    return;
+            }
+            while (!group.IsFilled);
     }
 
-    void StopPolling()
+    /// <summary>Something is still under way (an upload, the AI): says so, rather than dropping what was just asked for.</summary>
+    async Task<bool> IsBusyAsync()
     {
-        _poll?.Stop();
-        _poll = null;
+        if (IsWorking)
+            await dialogs.Alert("One moment", IsUploading ? "Your files are still uploading. Try again when that's done." : "The last change is still being saved. Try again in a moment.");
+        return IsWorking;
     }
-
-    public override void OnDisappearing() => StopPolling();
 
     async Task RunAsync(Func<Task> work, string errorTitle)
     {
@@ -192,7 +229,7 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
     [RelayCommand]
     async Task Menu()
     {
-        if (_course == null)
+        if (_course == null || await IsBusyAsync())
             return;
         const string edit = "Edit name, code and term", color = "Change colour", regenerate = "Regenerate every study set";
         switch (await dialogs.ActionSheet(_course.Title, "Delete course", edit, color, regenerate))
@@ -268,6 +305,8 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
     [RelayCommand]
     async Task UploadFiles()
     {
+        if (await IsBusyAsync())
+            return;
         IEnumerable<FileResult?> picked;
         try
         {
@@ -284,6 +323,8 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
         var folderId = await PickFolderAsync("Put them in a folder?");
         if (folderId == -1)
             return;
+        // Where its progress shows.
+        Section = 2;
         await RunAsync(async () =>
         {
             try
@@ -295,7 +336,7 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
                     Upload = label;
                     UploadProgress = 0;
                     await using var stream = await file.OpenReadAsync();
-                    var size = stream.CanSeek ? stream.Length : await CopyLengthAsync(file);
+                    var size = stream.CanSeek ? stream.Length : await Task.Run(() => CopyLengthAsync(file));
                     var progress = new Progress<double>(p => UploadProgress = p);
                     await api.UploadFileAsync(stream, size, file.FileName, _id, folderId, progress);
                 }
@@ -305,7 +346,6 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
                 Upload = null;
             }
         }, "Upload failed");
-        Section = 2;
     }
 
     // A stream that can't tell its length (some Android providers): read it once to count.
@@ -323,6 +363,8 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
     [RelayCommand]
     async Task AddVideo()
     {
+        if (await IsBusyAsync())
+            return;
         var url = await dialogs.Prompt("YouTube video", "Paste the video's link: StudyJit downloads it and studies what's said.", "Add",
             placeholder: "https://youtube.com/watch?v=…", keyboard: Keyboard.Url);
         if (string.IsNullOrWhiteSpace(url))
@@ -330,6 +372,7 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
         var folderId = await PickFolderAsync("Put it in a folder?");
         if (folderId == -1)
             return;
+        Section = 2;
         await RunAsync(async () =>
         {
             try
@@ -343,7 +386,6 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
                 Upload = null;
             }
         }, "Couldn't add the video");
-        Section = 2;
     }
 
     /// <summary>A folder for new files: its id, null for none, or -1 when cancelled.</summary>
@@ -380,6 +422,8 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
     [RelayCommand]
     async Task NewFolder()
     {
+        if (await IsBusyAsync())
+            return;
         var name = await dialogs.Prompt("New folder", "Each folder of files gets its own study set. E.g. Week 3.", "Create");
         if (!string.IsNullOrWhiteSpace(name))
             await RunAsync(() => api.CreateFolderAsync(_id, name.Trim()), "Couldn't create the folder");
@@ -389,6 +433,8 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
     [RelayCommand]
     async Task Organize()
     {
+        if (await IsBusyAsync())
+            return;
         if (NoFiles)
         {
             await dialogs.Alert("No files yet", "Upload some files first.");
@@ -398,15 +444,17 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
         await RunAsync(async () => plan = await api.OrganizeFilesAsync(_id), "The AI couldn't sort the files");
         if (plan is not { Count: > 0 })
             return;
-        var names = Folders.SelectMany(g => g.Files).ToDictionary(f => f.File.Id, f => f.Name);
+        var names = (_shown?.Files ?? []).ToDictionary(f => f.Id, f => f.Name);
         var summary = string.Join("\n\n", plan.Select(p =>
             $"{p.Name}\n" + string.Join("\n", p.FileIds.Select(id => "  • " + names.GetValueOrDefault(id, "a file")))));
         if (await dialogs.Confirm("Sort into these folders?", summary, "Sort files", "Keep as they are"))
             await RunAsync(() => api.ApplyFoldersAsync(_id, plan), "Couldn't sort the files");
     }
 
-    async Task FileMenuAsync(CourseFile file)
+    async Task FileMenuAsync(int id)
     {
+        if (await IsBusyAsync() || _shown?.Files.FirstOrDefault(f => f.Id == id) is not { } file)
+            return;
         const string move = "Move to a folder";
         switch (await dialogs.ActionSheet(file.Name, "Delete file", move))
         {
@@ -422,8 +470,10 @@ public partial class CourseViewModel(ApiClient api, StudyData data, DialogServic
         }
     }
 
-    async Task FolderMenuAsync(CourseFolder folder)
+    async Task FolderMenuAsync(int id)
     {
+        if (await IsBusyAsync() || _folders.FirstOrDefault(f => f.Id == id) is not { } folder)
+            return;
         const string rename = "Rename";
         switch (await dialogs.ActionSheet(folder.Name, "Delete folder", rename))
         {

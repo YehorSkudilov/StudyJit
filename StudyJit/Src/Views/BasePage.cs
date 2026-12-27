@@ -18,12 +18,12 @@ public class BasePage : ContentPage
             _ = Task.WhenAll(content.FadeToAsync(1, 240, Easing.CubicOut), content.TranslateToAsync(0, 0, 320, Easing.CubicOut));
         }
         if (BindingContext is BaseViewModel vm)
-            await vm.OnAppearingAsync();
+            await vm.AppearAsync();
     }
 
     protected override void OnDisappearing()
     {
         base.OnDisappearing();
-        (BindingContext as BaseViewModel)?.OnDisappearing();
+        (BindingContext as BaseViewModel)?.Disappear();
     }
 }

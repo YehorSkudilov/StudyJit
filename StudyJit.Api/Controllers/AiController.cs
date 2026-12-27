@@ -44,8 +44,14 @@ public record CreateExamRequest(
 
 [Route("api/ai")]
 public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue queue, OpenAiQuizClient openAi, CourseAssistant assistant,
-    ProAccess pro, TimeProvider clock) : ApiControllerBase
+    ProAccess pro, Attempts attempts, TimeProvider clock) : ApiControllerBase
 {
+    /// <summary>Most sets asked for at once.</summary>
+    const int MaxRegenerate = 200;
+
+    /// <summary>The account has had what it may generate in an hour or a day (see <see cref="Attempts.TryGenerate"/>).</summary>
+    ObjectResult EnoughForNow() => Error(StatusCodes.Status429TooManyRequests, "That's a lot of AI generations. Please try again a little later.");
+
     /// <summary>
     /// A generation needs StudyJit Pro while it's required (web admin › Settings), past the free ones and those rewarded
     /// ads give: 402 with code "pro_required", which the app answers with its Pro page.
@@ -69,21 +75,24 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
         if (quiz == null)
             return NotFoundError("Quiz not found.");
 
-        if (quiz.GenerationStatus != GenerationStatus.Pending && !await pro.TryGenerateAsync(userId, ct))
-            return ProRequired();
+        // One waiting already is only asked for again. One generating now goes in the queue once more, which counts.
+        if (!queue.IsWaiting(quiz.Id))
+        {
+            if (!attempts.TryGenerate(userId))
+                return EnoughForNow();
+            if (!await pro.TryGenerateAsync(userId, ct))
+                return ProRequired();
+        }
         if (quiz.GenerationStatus != GenerationStatus.Pending)
         {
             quiz.GenerationStatus = GenerationStatus.Queued;
             await db.SaveChangesAsync(ct);
         }
-        var place = await queue.EnqueueAsync(quiz.Id, ct: ct);
+        // Marked as queued, so it has to get into the queue even if the client has gone (as below).
+        var place = await queue.EnqueueAsync(quiz.Id, ct: CancellationToken.None);
         return Ok(new GenerateQuizResponse(true, place == 0 ? GenerationStatus.Pending : GenerationStatus.Queued, quiz.Id, place));
     }
 
-    /// <summary>
-    /// Queues several study sets or exams to be generated again (e.g. the ones ticked on a course's Study sets tab).
-    /// Counts as one request against the generation limit; ones already generating are left alone.
-    /// </summary>
     /// <summary>Marks the student's answer to one of their written-answer questions against its key points.</summary>
     [HttpPost("gradeWritten")]
     [EnableRateLimiting(RateLimits.Grade)]
@@ -114,6 +123,10 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
 
     const int MaxWrittenAnswerChars = 8000;
 
+    /// <summary>
+    /// Queues several study sets or exams to be generated again (e.g. the ones ticked on a course's Study sets tab).
+    /// Counts as one request against the generation limit; ones already generating are left alone.
+    /// </summary>
     [HttpPost("regenerate")]
     [EnableRateLimiting(RateLimits.Generate)]
     [ProducesResponseType<RegenerateResponse>(StatusCodes.Status200OK)]
@@ -123,18 +136,25 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
             return Error(StatusCodes.Status503ServiceUnavailable, "Quiz generation isn't set up on this server.");
         if (request.QuizIds is not { Length: > 0 })
             return BadRequestError("Pick at least one study set.");
+        if (request.QuizIds.Length > MaxRegenerate)
+            return BadRequestError($"Pick up to {MaxRegenerate} at a time.");
         if (request.Parts is { Length: > 0 } asked && asked.Except(QuizPart.All).FirstOrDefault() is { } unknown)
             return BadRequestError($"There's no part called \"{unknown}\".");
         var userId = me.Id;
         var quizzes = await db.Quizzes.Where(q => q.UserId == userId && request.QuizIds.Contains(q.Id) && q.GenerationStatus != GenerationStatus.Pending)
             .OrderBy(q => q.Id).ToListAsync(ct);
-        if (quizzes.Count > 0 && !await pro.TryGenerateAsync(userId, ct))
+        if (quizzes.Count > 0)
+        {
+            quizzes = quizzes.Where(q => queue.IsWaiting(q.Id) || attempts.TryGenerate(userId)).ToList();
+            if (quizzes.Count == 0)
+                return EnoughForNow();
+        }
+        if (quizzes.Any(q => !queue.IsWaiting(q.Id)) && !await pro.TryGenerateAsync(userId, ct))
             return ProRequired();
         foreach (var quiz in quizzes)
             quiz.GenerationStatus = GenerationStatus.Queued;
         await db.SaveChangesAsync(ct);
-        foreach (var quiz in quizzes)
-            await queue.EnqueueAsync(quiz.Id, request.Parts, ct);
+        await queue.EnqueueManyAsync([.. quizzes.Select(q => (q.Id, (IEnumerable<string>?)request.Parts))], ct: CancellationToken.None);
         return Ok(new RegenerateResponse(quizzes.Count));
     }
 
@@ -173,15 +193,21 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
         var files = await db.Files.Where(f => f.UserId == userId && f.CourseId == id).OrderBy(f => f.Name).ToListAsync(ct);
         if (files.Count == 0)
             return BadRequestError("Upload some files first.");
-        // What's inside each file (its title and opening words) says more than a name like "Lecture_03_final.pdf".
-        var planFiles = new List<PlanFile>();
-        foreach (var f in files)
-            planFiles.Add(new PlanFile(f.Id, f.Name, f.Size, await FilePeek.PeekAsync(f.Path, f.Name, ct)));
+        // What's inside each file (its title and opening words) says more than a name like "Lecture_03_final.pdf"; as much
+        // of it as there's room for with all the names.
+        var chars = CourseAssistant.ExcerptChars(files.Select(f => f.Name));
+        var planFiles = new PlanFile[files.Count];
+        await Parallel.ForAsync(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (i, stop) =>
+        {
+            var f = files[i];
+            var excerpt = chars == 0 ? null : await FilePeek.PeekAsync(f.Path, f.Name, stop);
+            planFiles[i] = new PlanFile(f.Id, f.Name, f.Size, excerpt?.Length > chars ? excerpt[..chars] : excerpt);
+        });
         var existing = await db.Folders.Where(f => f.UserId == userId && f.CourseId == id).Select(f => f.Name).ToListAsync(ct);
         try
         {
             var title = string.Join(" ", new[] { course.Code, course.Name }.Where(s => s.Length > 0));
-            return Ok(new OrganizeResponse(await assistant.OrganizeAsync(title, planFiles, existing, ct)));
+            return Ok(new OrganizeResponse(await assistant.OrganizeAsync(title, [.. planFiles], existing, ct)));
         }
         catch (QuizGenerationException e)
         {
@@ -206,14 +232,19 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
         var userId = me.Id;
         if (!await CoursesController.Owns(db, userId, id, ct))
             return NotFoundError("Course not found.");
-        var sets = await db.Quizzes.Where(q => q.UserId == userId && q.CourseId == id && q.Kind == QuizKind.Set && request.SetIds.Contains(q.Id))
+        var setIds = request.SetIds ?? [];
+        var sets = await db.Quizzes.Where(q => q.UserId == userId && q.CourseId == id && q.Kind == QuizKind.Set && setIds.Contains(q.Id))
             .OrderBy(q => q.Id).ToListAsync(ct);
         if (sets.Count == 0)
             return BadRequestError("Pick at least one study set for the exam to cover.");
 
+        var focus = request.Focus?.Trim() ?? "";
+        if (focus.Length > QuizzesController.MaxPrompt)
+            return BadRequestError($"Keep the focus under {QuizzesController.MaxPrompt:N0} characters.");
+        if (!attempts.TryGenerate(userId))
+            return EnoughForNow();
         if (!await pro.TryGenerateAsync(userId, ct))
             return ProRequired();
-        var focus = request.Focus?.Trim() ?? "";
         var exam = new Quiz
         {
             UserId = userId,
@@ -236,8 +267,7 @@ public class AiController(ApiDbContext db, ICurrentUser me, QuizGenerationQueue 
     {
         db.Quizzes.AddRange(quizzes);
         await db.SaveChangesAsync(ct);
-        foreach (var quiz in quizzes)
-            await queue.EnqueueAsync(quiz.Id, ct: ct);
+        await queue.EnqueueManyAsync([.. quizzes.Select(q => (q.Id, (IEnumerable<string>?)null))], ct: CancellationToken.None);
         return quizzes.Select(QuizzesController.Summary).ToList();
     }
 }

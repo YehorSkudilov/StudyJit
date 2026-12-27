@@ -12,7 +12,7 @@ public class TestMode : ModeView
     readonly List<ItemCard> _cards = [];
     DateTime _startedAt;
     IDispatcherTimer? _timer;
-    bool _submitted;
+    bool _submitted, _asking;
 
     int PoolSize(ItemKind kind) => kind switch
     {
@@ -97,12 +97,13 @@ public class TestMode : ModeView
         timedRow.Add(timed, 1);
         stack.Children.Add(Ui.Card(timedRow, 14));
 
-        stack.Children.Add(Ui.Primary("Start test", Begin));
+        stack.Children.Add(Ui.Primary("Start test", () => _ = BeginAsync()));
         Show(stack);
     }
 
-    void Begin()
+    async Task BeginAsync()
     {
+        Stop();
         // Taking turns between the chosen types, each from its own pool.
         var queues = _chosen.Select(k => new Queue<StudyItem>(Pool(k))).ToList();
         var items = new List<StudyItem>();
@@ -115,23 +116,38 @@ public class TestMode : ModeView
         _cards.Clear();
 
         var stack = new VerticalStackLayout { Spacing = 22 };
-        for (var i = 0; i < _items.Count; i++)
-        {
-            var card = new ItemCard(_items[i], feedback: false, number: i + 1);
-            card.Answered += (_, _) => Host.SetProgress((double)_cards.Count(c => c.IsAnswered) / _items.Count);
-            _cards.Add(card);
-            stack.Children.Add(Ui.Card(card));
-        }
-        stack.Children.Add(Ui.Primary("Hand in", () => _ = SubmitAsync(false)));
+        _items.Take(FirstCards).ToList().ForEach(_ => AddCard(stack));
         Show(stack);
         Host.SetProgress(0);
 
         _startedAt = DateTime.UtcNow;
-        _timer = Dispatcher.CreateTimer();
+        var timer = _timer = Dispatcher.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(250);
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
         Tick();
+
+        // The rest under them a few at a time, so a long test comes up at once and scrolls meanwhile.
+        while (_cards.Count < _items.Count)
+        {
+            await Task.Delay(15);
+            if (_timer != timer)
+                return;
+            for (var i = 0; i < 3 && _cards.Count < _items.Count; i++)
+                AddCard(stack);
+        }
+        stack.Children.Add(Ui.Primary("Hand in", () => _ = SubmitAsync(false)));
+    }
+
+    /// <summary>Questions built before the test shows: more than fit on a screen.</summary>
+    const int FirstCards = 5;
+
+    void AddCard(VerticalStackLayout stack)
+    {
+        var card = new ItemCard(_items[_cards.Count], feedback: false, number: _cards.Count + 1);
+        card.Answered += (_, _) => Host.SetProgress((double)_cards.Count(c => c.IsAnswered) / _items.Count);
+        _cards.Add(card);
+        stack.Children.Add(Ui.Card(card));
     }
 
     void Tick()
@@ -150,12 +166,19 @@ public class TestMode : ModeView
 
     async Task SubmitAsync(bool timeUp)
     {
-        if (_submitted)
+        if (_submitted || IsClosed || (_asking && !timeUp))
             return;
         var unanswered = _cards.Count(c => !c.IsAnswered);
-        if (!timeUp && unanswered > 0 && !await Dialogs.Confirm("Hand in now?",
-                unanswered == 1 ? "1 question isn't answered yet." : $"{unanswered} questions aren't answered yet.", "Hand in", "Keep going"))
-            return;
+        if (!timeUp && unanswered > 0)
+        {
+            _asking = true;
+            var sure = await Dialogs.Confirm("Hand in now?",
+                unanswered == 1 ? "1 question isn't answered yet." : $"{unanswered} questions aren't answered yet.", "Hand in", "Keep going");
+            _asking = false;
+            // Time may have run out while it asked: then it's handed in already.
+            if (!sure || _submitted || IsClosed)
+                return;
+        }
         _submitted = true;
         Stop();
         var review = _items.Select((item, i) => ResultsView.Row(item, _cards[i].Given)).ToList();

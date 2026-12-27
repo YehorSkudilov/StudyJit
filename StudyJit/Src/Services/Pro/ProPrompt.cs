@@ -29,10 +29,13 @@ public static class ProPrompt
                 await OpenProAsync();
             else if (choice == watch)
             {
-                if (await ads!.EarnAsync())
+                var outcome = await ads!.EarnAsync();
+                if (outcome == AdOutcome.Granted)
                     await dialogs.Alert("Thanks for watching", "You have another AI generation. Try again now.");
+                else if (outcome == AdOutcome.OnItsWay)
+                    await dialogs.Alert("Thanks for watching", "Your AI generation is on its way. Try again in a minute.");
                 else if (await dialogs.Confirm("Ads aren't available right now",
-                             $"No ad could be shown just now. Try again later, or get {Models.ProProducts.Name} to skip the ads.", seePro, "Not now"))
+                             $"No ad was watched to the end. Try again later, or get {Models.ProProducts.Name} to skip the ads.", seePro, "Not now"))
                     await OpenProAsync();
             }
             return;

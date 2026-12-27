@@ -55,7 +55,7 @@ public class ItemCard : ContentView
                 break;
             default:
                 _entry = new Entry { Placeholder = "Type your answer", ReturnType = ReturnType.Done };
-                var box = new Border { Style = Ui.Style("InputBox"), HeightRequest = 52, Padding = new(12, 0), Content = _entry };
+                var box = new Border { Style = Ui.Style("InputBox"), MinimumHeightRequest = 52, Padding = new(12, 0), Content = _entry };
                 _root.Children.Add(box);
                 if (feedback)
                 {
@@ -125,11 +125,17 @@ public class ItemCard : ContentView
             button.IsEnabled = false;
         }
         if (_entry != null)
+        {
             _entry.IsReadOnly = true;
+            // The keyboard would cover the answer.
+            _ = _entry.HideSoftInputAsync(CancellationToken.None);
+        }
         // The typed-answer buttons (Check, I don't know) give way to the feedback.
         foreach (var b in _root.Children.OfType<Button>().Where(b => !_choices.Any(c => c.Button == b)).ToList())
             _root.Children.Remove(b);
-        _root.Children.Add(Feedback(right));
+        var feedback = Feedback(right);
+        _root.Children.Add(feedback);
+        Ui.Reveal(feedback);
         Answered?.Invoke(this, right);
     }
 
@@ -160,7 +166,15 @@ public class ItemCard : ContentView
             overrideButton.HorizontalOptions = LayoutOptions.Start;
             stack.Children.Add(overrideButton);
         }
-        var next = Ui.Primary("Continue", () => Continued?.Invoke(this, EventArgs.Empty));
+        Button? next = null;
+        next = Ui.Primary("Continue", () =>
+        {
+            // Once: a second tap would skip the next question.
+            if (!next!.IsEnabled)
+                return;
+            next.IsEnabled = false;
+            Continued?.Invoke(this, EventArgs.Empty);
+        });
         next.Margin = new(0, 6, 0, 0);
         stack.Children.Add(next);
         var card = Ui.Card(stack, 16, right ? "SuccessSoft" : "DangerSoft");

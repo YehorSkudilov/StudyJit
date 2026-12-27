@@ -33,12 +33,16 @@ export interface QuizSummary {
   course_id: number | null;
   folder_id: number | null;
   last_score: number | null;
-  questions: unknown[];
+  question_count: number;
   /** "set": a folder's study set; "exam": built from chosen study sets. */
   kind: "set" | "exam";
   source_ids: number[];
   /** How far the generation running now has got; null when none is. */
   progress?: GenerationProgressInfo | null;
+  /** Its place in line while queued. */
+  queue_number?: number | null;
+  /** Changes when what's written for it does. */
+  version?: string;
 }
 
 export interface CourseFolder {
@@ -107,8 +111,22 @@ export const updateCourse = async (id: number, fields: Partial<CourseDraft & { c
 
 export const deleteCourse = async (id: number) => json(await send(`/api/courses/${id}`, "DELETE"), "Couldn't delete the course.");
 
-export const courseQuizzes = async (id: number | "all") =>
-  json<QuizSummary[]>(await apiFetch(`/api/items/quizzes/getAll?course=${id}`, { cache: "no-store" }), "Couldn't load the study sets.");
+/** Without the questions themselves, which are most of the answer; an older API sends them anyway, and no count. */
+const quizList = async (query: string) =>
+  (
+    await json<(QuizSummary & { questions?: unknown[] })[]>(
+      await apiFetch(`/api/items/quizzes/getAll?${query}&questions=false`, { cache: "no-store" }),
+      "Couldn't load the study sets."
+    )
+  ).map((q) => ({ ...q, question_count: q.question_count ?? q.questions?.length ?? 0 }));
+
+export const courseQuizzes = (id: number | "all") => quizList(`course=${id}`);
+
+/** One quiz's status and progress, to check back on while it's generating. */
+export const quizStatus = async (id: number) => (await quizList(`ids=${id}`)).find((q) => q.id === id);
+
+/** A study set's or exam's page. */
+export const quizHref = (quiz: { id: number; name: string }) => `/quizDetails/${encodeURIComponent(quiz.name)}?id=${quiz.id}`;
 
 export const courseFiles = async (id: number) =>
   json<CourseFile[]>(await apiFetch(`/api/items/files?course=${id}`, { cache: "no-store" }), "Couldn't load the files.");

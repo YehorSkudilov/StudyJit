@@ -345,7 +345,7 @@ jobs:
       # =============================
 
       - name: Upload AAB to Google Play
-        uses: r0adkll/upload-google-play@v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.SERVICE_ACCOUNT_JSON }}
           packageName: ${{ env.PACKAGE_NAME }}
@@ -487,7 +487,7 @@ jobs:
       # AZURE_AD_CLIENT_SECRET and MSSTORE_SELLER_ID secrets, plus the app's Store ID (9N...)
       # in the MSSTORE_PRODUCT_ID variable. Creates and commits a new submission.
       - name: Setup Microsoft Store CLI
-        uses: microsoft/setup-msstore-cli@v1
+        uses: microsoft/setup-msstore-cli@3b2ec9136230357ce9abc02b9d056626fb248d3f # v1
 
       - name: Upload MSIX to Microsoft Store
         shell: pwsh
@@ -535,7 +535,7 @@ jobs:
       # The MAUI iOS workload only builds with the Xcode version it was made for. The version job picks it (see its
       # Set Xcode version step); pin it with the IOS_XCODE_VERSION variable if the build complains.
       - name: Setup Xcode
-        uses: maxim-lobanov/setup-xcode@v1.6.0
+        uses: maxim-lobanov/setup-xcode@60606e260d2fc5762a71e64e74b2174e8ea3c8bd # v1.6.0
         with:
           xcode-version: ${{ needs.version.outputs.xcode_version }}
 
@@ -724,7 +724,7 @@ jobs:
       # =========================
 
       - name: Setup Xcode
-        uses: maxim-lobanov/setup-xcode@v1.6.0
+        uses: maxim-lobanov/setup-xcode@60606e260d2fc5762a71e64e74b2174e8ea3c8bd # v1.6.0
         with:
           xcode-version: ${{ needs.version.outputs.xcode_version }}
 
@@ -929,7 +929,7 @@ jobs:
           path: dist
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ needs.version.outputs.new_version }}
           name: Release v${{ needs.version.outputs.new_version }}

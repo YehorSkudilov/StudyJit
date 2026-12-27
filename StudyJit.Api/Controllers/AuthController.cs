@@ -1,3 +1,4 @@
+using AppSkeleton.Server.Accounts;
 using AppSkeleton.Server.Auth;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -16,6 +17,10 @@ public record RefreshRequest(string RefreshToken);
 public record ExternalSignInRequest(string IdToken);
 public record ForgotPasswordRequest(string Email);
 public record ResetPasswordRequest(string Email, string Code, string NewPassword);
+/// <param name="Ticket">From the sign-in's answer (<see cref="AccountPaused.SignIn"/>).</param>
+/// <param name="Code">The one emailed then.</param>
+public record ReactivateRequest(string Ticket, string Code);
+public record ReactivationCodeRequest(string Ticket);
 
 /// <summary>What the sign-in page offers.</summary>
 public record AuthOptionsResponse(bool SignUpEnabled);
@@ -35,6 +40,9 @@ public class AuthController(
     Admin.ServerSettings settings,
     EmailSender email,
     ExternalSignIn external,
+    Attempts attempts,
+    AccountActivity activity,
+    ReactivationTickets tickets,
     TimeProvider clock,
     ILogger<AuthController> log) : ApiControllerBase
 {
@@ -60,6 +68,8 @@ public class AuthController(
         var name = (request.Name ?? request.Username)?.Trim() is { Length: > 0 } given ? given : NameFrom(address);
         if (address.Length == 0 || string.IsNullOrEmpty(request.Password))
             return BadRequestError("Email and password are required.");
+        if (address.Length > 254 || name.Length > 255)
+            return BadRequestError("That email or name is too long.");
         if (await users.FindByEmailAsync(address) != null)
             return ConflictError("An account with this email already exists.");
 
@@ -91,6 +101,9 @@ public class AuthController(
                 : "Too many wrong passwords. Try again in 15 minutes.");
         if (!result.Succeeded)
             return Error(StatusCodes.Status401Unauthorized, "Invalid email or password.");
+        // Asked only once the password is right, so it can't tell anyone which emails have accounts.
+        if (await DeactivatedAsync(user, ct) is { } deactivated)
+            return deactivated;
         return Ok(await tokens.IssueAsync(user, ct: ct));
     }
 
@@ -152,6 +165,8 @@ public class AuthController(
                 // person's email and waiting for them to sign in this way would otherwise hand over their account.
                 // From here on only this sign-in gets in (a password can be set again with Forgot password).
                 await users.RemovePasswordAsync(user);
+                foreach (var login in await users.GetLoginsAsync(user))
+                    await users.RemoveLoginAsync(user, login.LoginProvider, login.ProviderKey);
                 await tokens.RevokeAllAsync(user.Id, ct);
                 user.EmailConfirmed = true;
                 await users.UpdateAsync(user);
@@ -160,9 +175,11 @@ public class AuthController(
             if (!(await users.AddLoginAsync(user, new UserLoginInfo(identity.Provider, identity.Subject, name))).Succeeded)
                 return Error(StatusCodes.Status500InternalServerError, $"Couldn't link your {name} account.");
         }
-        // Password sign-in refuses a locked account through Identity's lockout; a provider's sign-in checks itself.
-        if (await users.IsLockedOutAsync(user))
-            return Error(StatusCodes.Status403Forbidden, Admin.AccountStatus.IsDisabled(user) ? "This account has been disabled." : "This account is locked. Try again later.");
+        // Not refused while it's locked for wrong passwords: those may be anyone's, and this sign-in isn't a guess.
+        if (Admin.AccountStatus.IsDisabled(user))
+            return Disabled();
+        if (await DeactivatedAsync(user, ct) is { } deactivated)
+            return deactivated;
         var response = await tokens.IssueAsync(user, ct: ct);
         response.IsNew = created;
         return Ok(response);
@@ -204,40 +221,165 @@ public class AuthController(
     public async Task<IActionResult> ResetPassword(ResetPasswordRequest request, CancellationToken ct)
     {
         var user = await users.FindByEmailAsync((request.Email ?? "").Trim());
-        // Wrong codes count towards the lockout, so the six digits can't be guessed.
-        if (user == null || await users.IsLockedOutAsync(user))
+        // Codes have a count of their own, so the six digits can't be guessed and someone else's wrong passwords don't
+        // keep the owner from resetting theirs. Only a code that was really sent counts: they're derived, not stored,
+        // so there'd otherwise always be a valid one to guess at.
+        if (user?.Email == null || Admin.AccountStatus.IsDisabled(user) || !email.WasSent(user.Email, "reset-password"))
             return BadRequestError("That code is wrong or has expired.");
+        if (!attempts.TryCode(user.Id, "reset-password"))
+            return Error(StatusCodes.Status403Forbidden, "Too many wrong codes. Try again in 15 minutes.");
 
         var result = await users.ResetPasswordAsync(user, (request.Code ?? "").Trim(), request.NewPassword ?? "");
         if (!result.Succeeded)
         {
             if (result.Errors.Any(e => e.Code == nameof(IdentityErrorDescriber.InvalidToken)))
-            {
-                await users.AccessFailedAsync(user);
                 return BadRequestError("That code is wrong or has expired.");
-            }
+            // The code was right, only the new password was refused.
+            attempts.CodeRight(user.Id, "reset-password");
             return BadRequestError(result.Errors.First().Description);
         }
+        attempts.CodeRight(user.Id, "reset-password");
 
         // The code proved the inbox is theirs.
         user.EmailConfirmed = true;
+        user.LockoutEnd = null;
+        user.AccessFailedCount = 0;
         await users.UpdateAsync(user);
-        await users.ResetAccessFailedCountAsync(user);
         await tokens.RevokeAllAsync(user.Id, ct);
+        // The emailed code proves what reactivating asks for too.
+        if (await activity.ReactivateAsync(user.Id, ct: ct))
+            log.LogInformation("Account {User} reactivated by resetting its password", user.Id);
+        return Ok(await tokens.IssueAsync(user, ct: ct));
+    }
+
+    // ---------- Back to a deactivated account ----------
+
+    /// <summary>
+    /// For a sign-in whose password (or provider) was right: null to go on, or when the account was deactivated for not
+    /// being used (Auth/AccountActivity.cs), the answer instead of a session, with a code emailed and the ticket to use it
+    /// with (<see cref="Reactivate"/>).
+    /// </summary>
+    async Task<IActionResult?> DeactivatedAsync(AppUser user, CancellationToken ct)
+    {
+        if (await activity.DeactivatedAsync(user.Id, ct) is not { DeactivatedAt: { } at } use)
+            return null;
+        if (!await activity.NeedsCodeAsync(user, ct))
+        {
+            if (await activity.ReactivateAsync(user.Id, at, ct))
+                log.LogInformation("Account {User} reactivated by signing in; no code needed (an admin, or no email to send one to)", user.Id);
+            return null;
+        }
+        bool sent;
+        try
+        {
+            // Not sent when one went out moments ago: that one still works.
+            sent = await SendReactivationCodeAsync(user, use.DeactivatedDays, ct) || email.JustSent(user.Email!, AccountPaused.EmailPurpose);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            log.LogError(e, "Couldn't send a reactivation code");
+            sent = false;
+        }
+        var (ticket, expires) = tickets.Issue(user.Id, at);
+        var answer = AccountPaused.SignIn(ticket, expires, user.Email!, use.DeactivatedDays, sent, email.NextCodeIn(user.Email!, AccountPaused.EmailPurpose));
+        // What app versions from before this show. They have no "Forgot password?" (the shared text's way back), but the
+        // website does this, and signing in there within the minute takes the code just sent.
+        ((ProblemDetails)answer.Value!).Title = $"{AccountPaused.Paused(use.DeactivatedDays)} Everything is still there. "
+            + "To open it again, sign in on the StudyJit website and enter the code we email you, or update the app.";
+        return answer;
+    }
+
+    async Task<bool> SendReactivationCodeAsync(AppUser user, int? days, CancellationToken ct)
+    {
+        var code = await users.GenerateUserTokenAsync(user, TokenOptions.DefaultEmailProvider, AccountPaused.CodePurpose);
+        return await email.SendCodeAsync(user.Email!, AccountPaused.EmailPurpose, new CodeEmail(
+            "Your code to open StudyJit again",
+            "Welcome back",
+            $"{AccountPaused.Paused(days)} Everything is still there. Enter this code in StudyJit to open it again. "
+                + "Nowhere to enter it? Update the app, or sign in on the StudyJit website and enter it there.",
+            code,
+            "If you didn't sign in to StudyJit just now, someone else may know your password. Your account stays paused without this code; "
+                + "set a new password with \"Forgot password?\"."), ct);
+    }
+
+    /// <summary>The account a sign-in's ticket is for, while it's still in the deactivation the ticket was given in.</summary>
+    async Task<(AppUser User, AccountUse Use)?> TicketAsync(string? ticket, CancellationToken ct)
+    {
+        if (tickets.Read(ticket) is not { } read || await users.FindByIdAsync(read.AccountId) is not { Email: not null } user
+            || await activity.DeactivatedAsync(user.Id, ct) is not { } use || use.DeactivatedAt != read.DeactivatedAt)
+            return null;
+        return (user, use);
+    }
+
+    /// <summary>Emails another code for <see cref="Reactivate"/>.</summary>
+    [HttpPost("reactivate/send")]
+    public async Task<IActionResult> SendReactivationCode(ReactivationCodeRequest request, CancellationToken ct)
+    {
+        if (await TicketAsync(request.Ticket, ct) is not var (user, use))
+            return AccountPaused.Refused(AccountPaused.TicketInvalid);
+        if (Admin.AccountStatus.IsDisabled(user))
+            return Disabled();
+        if (!email.IsAvailable)
+            return Error(StatusCodes.Status503ServiceUnavailable, EmailSender.NotSetUp);
+        try
+        {
+            if (!await SendReactivationCodeAsync(user, use.DeactivatedDays, ct))
+                return Error(StatusCodes.Status429TooManyRequests, email.WaitMessage(user.Email!, AccountPaused.EmailPurpose, Response));
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            log.LogError(e, "Couldn't send a reactivation code");
+            return Error(StatusCodes.Status503ServiceUnavailable, "Couldn't send the email. Please try again later.");
+        }
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Opens a deactivated account again and signs in: the ticket from signing in (proof of the password or provider) and
+    /// the emailed code. Of two at once with the same ticket one gets in, and a ticket used is used up.
+    /// </summary>
+    [HttpPost("reactivate")]
+    [ProducesResponseType<AuthResponse>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Reactivate(ReactivateRequest request, CancellationToken ct)
+    {
+        if (await TicketAsync(request.Ticket, ct) is not var (user, use))
+            return AccountPaused.Refused(AccountPaused.TicketInvalid);
+        if (Admin.AccountStatus.IsDisabled(user))
+            return Disabled();
+        // A few tries, counted apart from wrong passwords (which may be anyone's), as for the password reset. Not whether one
+        // was sent: the sign-in that gave the ticket sent it, and a server restarted since doesn't know.
+        if (!attempts.TryCode(user.Id, AccountPaused.EmailPurpose))
+            return AccountPaused.Refused(AccountPaused.TooManyTries);
+        if (!await users.VerifyUserTokenAsync(user, TokenOptions.DefaultEmailProvider, AccountPaused.CodePurpose, (request.Code ?? "").Trim()))
+            return AccountPaused.Refused(AccountPaused.CodeInvalid);
+        if (!await activity.ReactivateAsync(user.Id, use.DeactivatedAt, ct))
+            return AccountPaused.Refused(AccountPaused.TicketInvalid);
+        attempts.CodeRight(user.Id, AccountPaused.EmailPurpose);
+        log.LogInformation("Account {User} reactivated with the emailed code", user.Id);
         return Ok(await tokens.IssueAsync(user, ct: ct));
     }
 
     /// <summary>Exchanges a refresh token for a new access and refresh token. Each refresh token works once.</summary>
     [HttpPost("refresh")]
+    [EnableRateLimiting(RateLimits.Session)]
     [ProducesResponseType<AuthResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Refresh(RefreshRequest request, CancellationToken ct)
     {
-        var response = string.IsNullOrEmpty(request.RefreshToken) ? null : await tokens.RefreshAsync(request.RefreshToken, ct);
+        AuthResponse? response;
+        try
+        {
+            response = string.IsNullOrEmpty(request.RefreshToken) ? null : await tokens.RefreshAsync(request.RefreshToken, ct);
+        }
+        catch (AccountDeactivatedException e)
+        {
+            return AccountPaused.SessionEnded(e.Days);
+        }
         return response == null ? Error(StatusCodes.Status401Unauthorized, "Your session has expired. Please sign in again.") : Ok(response);
     }
 
     /// <summary>Signs out the session the refresh token belongs to. Anonymous: holding the refresh token is the proof.</summary>
     [HttpPost("logout")]
+    [EnableRateLimiting(RateLimits.Session)]
     [ProducesResponseType<SuccessResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Logout(RefreshRequest request, CancellationToken ct)
     {
@@ -245,6 +387,8 @@ public class AuthController(
             await tokens.RevokeAsync(request.RefreshToken, ct);
         return Ok(Success());
     }
+
+    ObjectResult Disabled() => Error(StatusCodes.Status403Forbidden, "This account has been disabled.");
 
     /// <summary>A name for an account made without one: the part of the email before the @.</summary>
     static string NameFrom(string email) => email.Split('@')[0] is { Length: > 0 } local ? (local.Length > 100 ? local[..100] : local) : "Student";

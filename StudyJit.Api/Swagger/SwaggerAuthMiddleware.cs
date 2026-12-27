@@ -1,11 +1,12 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
+using StudyJit.Api.Auth;
 
 namespace StudyJit.Api.Swagger;
 
 // Puts HTTP Basic auth in front of the Swagger UI and document.
-public class SwaggerAuthMiddleware(RequestDelegate next, IOptions<SwaggerAuthOptions> options)
+public class SwaggerAuthMiddleware(RequestDelegate next, IOptions<SwaggerAuthOptions> options, Attempts attempts)
 {
     const string Realm = "Swagger";
     readonly SwaggerAuthOptions _options = options.Value;
@@ -33,6 +34,14 @@ public class SwaggerAuthMiddleware(RequestDelegate next, IOptions<SwaggerAuthOpt
         catch (FormatException)
         {
             Challenge(context);
+            return;
+        }
+
+        // The password can't be guessed at speed (it's outside the endpoints' rate limits). The right one counts too, but a
+        // page of Swagger UI only asks for a handful of files.
+        if (!attempts.TryTake($"swagger:{RateLimits.AddressOf(context)}", 100, TimeSpan.FromMinutes(10)))
+        {
+            context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             return;
         }
 

@@ -66,6 +66,8 @@ public class FoldersController(ApiDbContext db, ICurrentUser me, FileStorage sto
         var name = request.Name?.Trim();
         if (string.IsNullOrEmpty(name))
             return BadRequestError("Folder name required.");
+        if (name.Length > 255)
+            return BadRequestError("Keep the folder name under 255 characters.");
         if (request.ParentId != null && !await OwnsFolder(request.ParentId.Value, context))
             return NotFoundError("Parent folder not found.");
         if (await NameTaken(name, request.ParentId, context, exceptId: null))
@@ -84,6 +86,8 @@ public class FoldersController(ApiDbContext db, ICurrentUser me, FileStorage sto
         var name = request.Name?.Trim();
         if (string.IsNullOrEmpty(name))
             return BadRequestError("Folder name required.");
+        if (name.Length > 255)
+            return BadRequestError("Keep the folder name under 255 characters.");
         var folder = await FindFolder(id, request.Context);
         if (folder == null)
             return NotFoundError("Folder not found.");

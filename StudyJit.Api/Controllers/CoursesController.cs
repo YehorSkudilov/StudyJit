@@ -116,7 +116,8 @@ public class CoursesController(ApiDbContext db, ICurrentUser me, FileStorage sto
         var userId = me.Id;
         if (!await Owns(db, userId, id, ct))
             return NotFoundError("Course not found.");
-        await db.Files.Where(f => f.UserId == userId && request.FileIds.Contains(f.Id))
+        var fileIds = request.FileIds ?? [];
+        await db.Files.Where(f => f.UserId == userId && fileIds.Contains(f.Id))
             .ExecuteUpdateAsync(s => s.SetProperty(f => f.CourseId, id), ct);
         return Ok(Success());
     }

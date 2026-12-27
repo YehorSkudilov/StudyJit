@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using AppSkeleton.Auth;
 using StudyJit.Models;
 
 namespace StudyJit.Services;
@@ -13,6 +14,12 @@ public class ApiException(string message, HttpStatusCode? status = null) : Excep
 
     /// <summary>The server wasn't reached at all (no connection, or it took too long): worth trying again later.</summary>
     public bool IsOffline => Status == null;
+
+    /// <summary>The whole answer, for the refusals the app acts on (<see cref="ErrorBody.Code"/>).</summary>
+    public ErrorBody? Body { get; init; }
+
+    /// <summary>How long the server asked to wait before trying again (Retry-After), e.g. before another emailed code.</summary>
+    public TimeSpan? RetryAfter { get; init; }
 
     /// <summary>
     /// The AI refused for want of StudyJit Pro (402: the month's free generations and any from ads are used up). The app
@@ -58,6 +65,21 @@ public class ApiClient(HttpClient http, AuthSession session)
         using var response = await SendAnonymousAsync(() => http.PostAsJsonAsync(path, body, Json));
         await EnsureOkAsync(response, fallback);
         await session.SetAsync((await response.Content.ReadFromJsonAsync<AuthResponse>(Json))!);
+        PausedAccount.Forget();
+    }
+
+    /// <summary>
+    /// Opens an account paused for not being used again, and signs in: the ticket its sign-in was answered with, and the
+    /// code emailed then.
+    /// </summary>
+    public Task ReactivateAsync(PausedAccount paused, string code) =>
+        AuthenticateAsync("api/auth/reactivate", new { ticket = paused.Ticket, code }, "Couldn't open the account.");
+
+    /// <summary>Emails another code for <see cref="ReactivateAsync"/>.</summary>
+    public async Task SendReactivationCodeAsync(PausedAccount paused)
+    {
+        using var response = await SendAnonymousAsync(() => http.PostAsJsonAsync("api/auth/reactivate/send", new { ticket = paused.Ticket }, Json));
+        await EnsureOkAsync(response, "Couldn't send the code.");
     }
 
     public async Task SignOutAsync()
@@ -90,12 +112,9 @@ public class ApiClient(HttpClient http, AuthSession session)
         await EnsureOkAsync(response, "Couldn't send the code.");
     }
 
-    /// <summary>Sets a new password with the emailed code.</summary>
-    public async Task ResetPasswordAsync(string email, string code, string password)
-    {
-        using var response = await SendAnonymousAsync(() => http.PostAsJsonAsync("api/auth/password/reset", new { email, code, password }, Json));
-        await EnsureOkAsync(response, "Couldn't reset the password.");
-    }
+    /// <summary>Sets a new password with the emailed code, and signs in.</summary>
+    public Task ResetPasswordAsync(string email, string code, string newPassword) =>
+        AuthenticateAsync("api/auth/password/reset", new { email, code, newPassword }, "Couldn't reset the password.");
 
     // ---------- StudyJit Pro and ads ----------
 
@@ -135,8 +154,13 @@ public class ApiClient(HttpClient http, AuthSession session)
 
     public Task<Profile> ProfileAsync() => GetAsync<Profile>("api/users", "Couldn't load your profile.");
 
-    public Task UpdateProfileAsync(UpdateProfileRequest request) =>
-        SendAsync(HttpMethod.Patch, "api/users", request, "Couldn't save your profile.");
+    /// <summary>Saves the profile. A new password signs out every session, and the answer brings this device a new one.</summary>
+    public async Task UpdateProfileAsync(UpdateProfileRequest request)
+    {
+        var saved = await SendAsync<ProfileUpdated>(HttpMethod.Patch, "api/users", request, "Couldn't save your profile.");
+        if (saved.Session is { } fresh)
+            await session.SetAsync(fresh);
+    }
 
     // ---------- Courses ----------
 
@@ -165,7 +189,12 @@ public class ApiClient(HttpClient http, AuthSession session)
 
     /// <summary>A course's study sets and exams, or every one with <paramref name="courseId"/> null; newest first.</summary>
     public Task<List<QuizSummary>> QuizzesAsync(int? courseId) =>
-        GetAsync<List<QuizSummary>>($"api/items/quizzes/getAll?course={courseId?.ToString() ?? "all"}", "Couldn't load the study sets.");
+        GetAsync<List<QuizSummary>>($"api/items/quizzes/getAll?course={courseId?.ToString() ?? "all"}&questions=false", "Couldn't load the study sets.");
+
+    /// <summary>Where one set is at (its status and progress, without its content); null when the API can't say.</summary>
+    public async Task<QuizSummary?> QuizStatusAsync(int id) =>
+        (await GetAsync<List<QuizSummary>>($"api/items/quizzes/getAll?ids={id}&questions=false", "Couldn't load this study set."))
+            .FirstOrDefault(q => q.Id == id);
 
     public Task<StudyQuiz> QuizAsync(int id) => GetAsync<StudyQuiz>($"api/items/quizzes/get/{id}", "Couldn't load this study set.");
 
@@ -382,7 +411,11 @@ public class ApiClient(HttpClient http, AuthSession session)
             if (!response.IsSuccessStatusCode)
             {
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest)
-                    session.Clear();
+                {
+                    // The refusal says when it's because the account was paused: the sign-in sheet then says so.
+                    var body = await ReadErrorAsync(response);
+                    session.Clear(expired: true, body?.Code == PausedAccount.DeactivatedCode ? PausedAccount.SessionEndedText(body.InactiveDays) : null);
+                }
                 return null;
             }
             await session.SetAsync((await response.Content.ReadFromJsonAsync<AuthResponse>(Json))!);
@@ -394,23 +427,29 @@ public class ApiClient(HttpClient http, AuthSession session)
         }
     }
 
+    /// <summary>What a refused request says; null when it isn't JSON (a proxy's error page) or is empty.</summary>
+    static async Task<ErrorBody?> ReadErrorAsync(HttpResponseMessage response)
+    {
+        try
+        {
+            return await response.Content.ReadFromJsonAsync<ErrorBody>(Json);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Throws the API's own message for a refused request (or <paramref name="fallback"/>).</summary>
     static async Task EnsureOkAsync(HttpResponseMessage response, string fallback)
     {
         if (response.IsSuccessStatusCode)
             return;
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            throw new ApiException("You've reached the hourly limit for this. Please try again a little later.", response.StatusCode);
-        string? message = null;
-        try
-        {
-            var body = await response.Content.ReadFromJsonAsync<ErrorBody>(Json);
-            message = body?.Error ?? body?.Title;
-        }
-        catch (Exception)
-        {
-            // Not JSON (a proxy's error page): the fallback says it.
-        }
-        throw new ApiException(string.IsNullOrWhiteSpace(message) ? fallback : message, response.StatusCode);
+        var body = await ReadErrorAsync(response);
+        var message = body?.Error ?? body?.Title;
+        // The rate limits answer without a message.
+        if (string.IsNullOrWhiteSpace(message))
+            message = response.StatusCode == HttpStatusCode.TooManyRequests ? "You've reached the hourly limit for this. Please try again a little later." : fallback;
+        throw new ApiException(message, response.StatusCode) { Body = body, RetryAfter = response.Headers.RetryAfter?.Delta };
     }
 }

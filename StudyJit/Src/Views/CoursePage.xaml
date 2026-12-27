@@ -25,6 +25,7 @@
 
                 <ActivityIndicator IsRunning="{Binding IsLoading}" IsVisible="{Binding IsLoading}" Margin="0,30" />
                 <Label Text="{Binding Error}" IsVisible="{Binding HasError}" Style="{StaticResource Caption}" HorizontalTextAlignment="Center" />
+                <Button Text="Try again" Style="{StaticResource SecondaryButton}" Command="{Binding RetryCommand}" IsVisible="{Binding HasError}" HorizontalOptions="Center" />
 
                 <!-- Study sets / Exams / Files -->
                 <Border Style="{StaticResource Pill}" Padding="4">

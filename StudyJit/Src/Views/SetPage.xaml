@@ -12,6 +12,7 @@
         <VerticalStackLayout Padding="10,8,10,24" Spacing="14">
             <ActivityIndicator IsRunning="{Binding IsLoading}" IsVisible="{Binding IsLoading}" Margin="0,40" />
             <Label Text="{Binding Error}" IsVisible="{Binding HasError}" Style="{StaticResource Caption}" HorizontalTextAlignment="Center" Margin="0,40" />
+            <Button Text="Try again" Style="{StaticResource SecondaryButton}" Command="{Binding RetryCommand}" IsVisible="{Binding HasError}" HorizontalOptions="Center" />
 
             <!-- What it is -->
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
@@ -21,12 +22,12 @@
                     <Label Text="{Binding Description}" Style="{StaticResource Caption}" />
                     <Label Text="{Binding Contents}" Style="{StaticResource Caption}" TextColor="{StaticResource TextTertiary}" />
                 </VerticalStackLayout>
-                <!-- The last score, in a ring -->
+                <!-- The last score, in a ring (which keeps its size, so its text does too) -->
                 <Border Grid.Column="1" IsVisible="{Binding HasScore}" WidthRequest="72" HeightRequest="72" StrokeShape="RoundRectangle 36"
                         StrokeThickness="4" Stroke="{StaticResource Accent}" VerticalOptions="Start">
                     <VerticalStackLayout VerticalOptions="Center">
-                        <Label Text="{Binding Score}" FontFamily="OpenSansSemibold" FontSize="18" HorizontalOptions="Center" />
-                        <Label Text="last" FontSize="11" TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
+                        <Label Text="{Binding Score}" FontFamily="OpenSansSemibold" FontSize="18" FontAutoScalingEnabled="False" HorizontalOptions="Center" />
+                        <Label Text="last" FontSize="11" FontAutoScalingEnabled="False" TextColor="{StaticResource TextSecondary}" HorizontalOptions="Center" />
                     </VerticalStackLayout>
                 </Border>
             </Grid>
@@ -65,7 +66,7 @@
                 </BindableLayout.ItemTemplate>
             </FlexLayout>
 
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="10" Margin="0,6,0,0">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="10" Margin="0,6,0,0" IsVisible="{Binding IsLoaded}">
                 <Button Text="Regenerate" Style="{StaticResource SecondaryButton}" Command="{Binding RegenerateCommand}" />
                 <Button Grid.Column="1" Text="Delete" Style="{StaticResource SecondaryButton}" TextColor="{StaticResource Danger}" Command="{Binding DeleteCommand}" />
             </Grid>

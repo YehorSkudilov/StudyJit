@@ -55,17 +55,24 @@ public class AuthResponse
 /// Issues short-lived JWT access tokens and opaque, rotating refresh tokens. Refresh tokens are stored only
 /// as hashes; presenting one that was already rotated is treated as theft and revokes the whole family.
 /// </summary>
-public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider clock, IConfiguration config, AdminAccess admins)
+public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider clock, IConfiguration config, AdminAccess admins, AccountActivity activity)
 {
     public async Task<AuthResponse> IssueAsync(AppUser user, Guid? familyId = null, CancellationToken ct = default)
     {
         // A bootstrap email whose account was made after startup (AdminBootstrapper only sees accounts that existed then).
-        if (AdminBootstrapper.IsBootstrapEmail(config, user.Email) && !await db.AdminUserRoles.AnyAsync(r => r.UserId == user.Id, ct))
+        // Only once it's verified: anyone can type someone else's address, and the role would stay when they change it.
+        var bootstrap = AdminBootstrapper.IsBootstrapEmail(config, user.Email);
+        if (bootstrap && user.EmailConfirmed && !await db.AdminUserRoles.AnyAsync(r => r.UserId == user.Id, ct))
         {
             db.AdminUserRoles.Add(new AdminUserRole { UserId = user.Id, RoleName = AdminRoles.SuperAdmin });
             await db.SaveChangesAsync(ct);
             admins.UserChanged(user.Id);
         }
+        // Every session starts and goes on here, so this is where its use is noted, and where a deactivated account gets
+        // none, whichever way it was asked for.
+        if (!await activity.UsedAsync(user.Id, ct))
+            throw new AccountDeactivatedException(
+                await db.AccountUses.Where(u => u.UserId == user.Id).Select(u => u.DeactivatedDays).FirstOrDefaultAsync(ct));
         var now = clock.GetUtcNow();
         var accessExpires = now.AddMinutes(options.AccessTokenMinutes);
         var claims = new Dictionary<string, object>
@@ -78,6 +85,10 @@ public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider cloc
         // their roles allow is looked up on each request (AdminAccess), so a change takes effect at once.
         if (await admins.OfUserAsync(user.Id, ct) is { } roles)
             claims[AuthPolicies.RoleClaim] = roles.Names.Count == 1 ? roles.Names[0] : roles.Names.ToArray();
+        // Not theirs yet, so it opens nothing (the endpoints look the roles up); it's how the web admin knows to ask for
+        // the email code instead of turning them away.
+        else if (bootstrap && !user.EmailConfirmed)
+            claims[AuthPolicies.RoleClaim] = AdminRoles.SuperAdmin;
         var accessToken = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = options.Issuer,
@@ -114,7 +125,10 @@ public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider cloc
         };
     }
 
-    /// <summary>Exchanges a refresh token for a new pair. Returns null for anything invalid, expired, revoked or reused.</summary>
+    /// <summary>
+    /// Exchanges a refresh token for a new pair. Returns null for anything invalid, expired, revoked or reused; throws
+    /// <see cref="AccountDeactivatedException"/> when the session ended because the account wasn't used.
+    /// </summary>
     public async Task<AuthResponse?> RefreshAsync(string refreshToken, CancellationToken ct = default)
     {
         var now = clock.GetUtcNow();
@@ -122,6 +136,9 @@ public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider cloc
         var stored = await db.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.TokenHash == hash, ct);
         if (stored == null)
             return null;
+        // Before the rest: deactivating revoked this token, which isn't somebody replaying it.
+        if (await activity.DeactivatedAsync(stored.UserId, ct) is { } use)
+            throw new AccountDeactivatedException(use.DeactivatedDays);
 
         if (stored.RevokedAt != null)
         {
@@ -131,21 +148,24 @@ public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider cloc
         }
         if (stored.ExpiresAt <= now)
             return null;
+        // A disabled account's sessions stop. One locked for wrong passwords keeps them: anyone who knows the email can
+        // cause that, and it shouldn't sign the owner out.
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == stored.UserId, ct);
+        if (user == null || AccountStatus.IsDisabled(user))
+            return null;
 
-        // Claim the token atomically so two concurrent refreshes with the same token can't both succeed.
+        // Claim the token atomically so two concurrent refreshes with the same token can't both succeed. From here it goes
+        // through even if the client has gone: a claimed token with no new one after it would end the session.
         var claimed = await db.RefreshTokens
             .Where(t => t.Id == stored.Id && t.RevokedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now), ct);
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now), CancellationToken.None);
         if (claimed == 0)
         {
-            await RevokeFamilyAsync(stored.FamilyId, ct);
+            await RevokeFamilyAsync(stored.FamilyId, CancellationToken.None);
             return null;
         }
 
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == stored.UserId, ct);
-        if (user == null || (user.LockoutEnd != null && user.LockoutEnd > now))
-            return null;
-        return await IssueAsync(user, stored.FamilyId, ct);
+        return await IssueAsync(user, stored.FamilyId, CancellationToken.None);
     }
 
     /// <summary>Signs out the session the token belongs to. Unknown tokens are ignored.</summary>
@@ -175,6 +195,41 @@ public class TokenService(JwtOptions options, ApiDbContext db, TimeProvider cloc
     }
 
     static string Hash(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+}
+
+/// <summary>
+/// Once a day, removes refresh tokens past their expiry: every renewal adds one, and an expired one is refused whether or
+/// not it's still there. Used ones that haven't expired stay, so a replay is still noticed.
+/// </summary>
+public class ExpiredTokenCleaner(IServiceScopeFactory scopes, TimeProvider clock, ILogger<ExpiredTokenCleaner> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stop)
+    {
+        try
+        {
+            // Out of the way of startup.
+            await Task.Delay(TimeSpan.FromMinutes(5), stop);
+            using var timer = new PeriodicTimer(TimeSpan.FromDays(1));
+            do
+            {
+                try
+                {
+                    using var scope = scopes.CreateScope();
+                    var now = clock.GetUtcNow();
+                    await scope.ServiceProvider.GetRequiredService<ApiDbContext>().RefreshTokens.Where(t => t.ExpiresAt < now).ExecuteDeleteAsync(stop);
+                }
+                catch (Exception e) when (!stop.IsCancellationRequested)
+                {
+                    log.LogWarning(e, "Removing expired refresh tokens failed");
+                }
+            }
+            while (await timer.WaitForNextTickAsync(stop));
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // Shutting down.
+        }
+    }
 }
 
 public static class AuthPolicies

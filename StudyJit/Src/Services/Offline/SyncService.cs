@@ -18,9 +18,17 @@ public class SyncService(ApiClient api, AuthSession session, LocalStore store, S
     const int Batch = 500;
 
     readonly SemaphoreSlim _running = new(1, 1);
+    readonly Lock _asking = new();
     CancellationTokenSource? _scheduled;
     // A scheduled run also downloads everything (not just sending what was studied) when any of its requests asked to.
     bool _downloadNext;
+    // Asked for since the last run began: asked during a run, it's done by another one after it.
+    bool _asked, _askedDownload;
+
+    /// <summary>Coming back to the app downloads everything again only when the last time was longer ago than this.</summary>
+    static readonly TimeSpan Fresh = TimeSpan.FromMinutes(10);
+    /// <summary>When everything was last downloaded for this account (since the app opened); default when it wasn't.</summary>
+    public DateTimeOffset DownloadedAt { get; private set; }
 
     /// <summary>Answers, bests and scores on the device that haven't reached the server yet.</summary>
     public int Pending => store.OutboxCount;
@@ -33,17 +41,35 @@ public class SyncService(ApiClient api, AuthSession session, LocalStore store, S
         Connectivity.Current.ConnectivityChanged += (_, e) =>
         {
             if (e.NetworkAccess == NetworkAccess.Internet)
-                Schedule(TimeSpan.FromSeconds(1), download: true);
+                CatchUp();
         };
-        // Signed in (or as someone else): their data comes down. Signed out: what's here goes.
+        // Signed in: their data comes down, and another account's goes first. Signed out: what's here goes, unless the
+        // session just ended: what they studied and hasn't been sent is still here when they sign in again.
         session.Changed += (_, _) =>
         {
+            DownloadedAt = default;
             if (!session.IsSignedIn)
-                store.Clear();
-            else
-                Schedule(TimeSpan.Zero, download: true);
+            {
+                if (!session.HasExpired)
+                    store.Clear();
+                return;
+            }
+            ClearIfAnothers(session.UserId!);
+            Schedule(TimeSpan.Zero, download: true);
         };
     }
+
+    // Another account's data (signed in as someone else, maybe while the app was closed): not theirs to see.
+    void ClearIfAnothers(string userId)
+    {
+        if (store.Meta("owner") == userId)
+            return;
+        store.Clear();
+        store.SetMeta("owner", userId);
+    }
+
+    /// <summary>Back in the app, or back online: sends what's waiting, and downloads everything if that was a while ago.</summary>
+    public void CatchUp() => Schedule(TimeSpan.FromSeconds(1), download: DateTimeOffset.UtcNow - DownloadedAt > Fresh);
 
     /// <summary>
     /// Runs after <paramref name="delay"/>; scheduling again before then moves it (several answers, one run). Studying only
@@ -51,16 +77,27 @@ public class SyncService(ApiClient api, AuthSession session, LocalStore store, S
     /// </summary>
     public void Schedule(TimeSpan delay, bool download = false)
     {
-        _scheduled?.Cancel();
-        _downloadNext |= download;
-        var cts = _scheduled = new CancellationTokenSource();
+        CancellationTokenSource cts;
+        lock (_asking)
+        {
+            _scheduled?.Cancel();
+            _downloadNext |= download;
+            cts = _scheduled = new CancellationTokenSource();
+        }
         _ = Task.Run(async () =>
         {
             try
             {
                 await Task.Delay(delay, cts.Token);
-                var full = _downloadNext;
-                _downloadNext = false;
+                bool full;
+                lock (_asking)
+                {
+                    // Another one was scheduled at the last moment: it does this one's work.
+                    if (_scheduled != cts)
+                        return;
+                    full = _downloadNext;
+                    _downloadNext = false;
+                }
                 await SyncNowAsync(full);
             }
             catch (OperationCanceledException)
@@ -69,32 +106,52 @@ public class SyncService(ApiClient api, AuthSession session, LocalStore store, S
         });
     }
 
-    /// <summary>A run now (or waits for the one under way and returns after it); <paramref name="download"/> as in <see cref="Schedule"/>.</summary>
+    /// <summary>
+    /// A run now, or after the one under way; returns when one that began after this was called is done.
+    /// <paramref name="download"/> as in <see cref="Schedule"/>.
+    /// </summary>
     public async Task SyncNowAsync(bool download = true)
     {
-        if (!_running.Wait(0))
+        lock (_asking)
         {
-            await _running.WaitAsync();
-            _running.Release();
-            return;
+            _asked = true;
+            _askedDownload |= download;
         }
+        await _running.WaitAsync();
+        try
+        {
+            lock (_asking)
+            {
+                // Several waited: the first of them did it for all.
+                if (!_asked)
+                    return;
+                (download, _asked, _askedDownload) = (_askedDownload, false, false);
+            }
+            // Off the UI thread, whoever asks: it reads and writes the device's database throughout.
+            await Task.Run(() => RunAsync(download));
+        }
+        finally
+        {
+            _running.Release();
+        }
+        MainThread.BeginInvokeOnMainThread(() => Synced?.Invoke(this, EventArgs.Empty));
+    }
+
+    async Task RunAsync(bool download)
+    {
         try
         {
             await session.EnsureLoadedAsync();
             if (!session.IsSignedIn || session.UserId is not { } userId)
                 return;
-            // Another account's data (signed in as someone else while the app was closed): not theirs to see.
-            if (store.Meta("owner") != userId)
-            {
-                store.Clear();
-                store.SetMeta("owner", userId);
-            }
+            ClearIfAnothers(userId);
             await SendAsync();
             if (download)
             {
                 await ReceiveProgressAsync();
                 await data.DownloadAllAsync();
                 store.SetMeta("synced_at", DateTimeOffset.UtcNow.ToString("O"));
+                DownloadedAt = DateTimeOffset.UtcNow;
             }
             connection.Report(true);
         }
@@ -105,11 +162,6 @@ public class SyncService(ApiClient api, AuthSession session, LocalStore store, S
         catch (Exception)
         {
             // The server refused something unexpected (or the session ended): the next run tries again.
-        }
-        finally
-        {
-            _running.Release();
-            MainThread.BeginInvokeOnMainThread(() => Synced?.Invoke(this, EventArgs.Empty));
         }
     }
 

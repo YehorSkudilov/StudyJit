@@ -18,8 +18,13 @@ export default function AccountMenu() {
         setOpen(false);
       }
     };
+    const handleEscape = (event: KeyboardEvent) => event.key === 'Escape' && setOpen(false);
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
   }, []);
 
   const handleLogout = async () => {
@@ -33,6 +38,7 @@ export default function AccountMenu() {
       <button
         onClick={() => setOpen(!open)}
         aria-label="Account"
+        aria-expanded={open}
         className="flex items-center justify-center w-10 h-10 rounded-full bg-gradient-to-br from-brand to-brand-2 text-white shadow-md transition hover:scale-105 active:scale-95"
       >
         <UserCircle size={22} />

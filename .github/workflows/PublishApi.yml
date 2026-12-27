@@ -95,14 +95,15 @@ jobs:
             OpenAI__Model=${{ vars.OPENAI_MODEL || 'gpt-6.1-sol' }}
             OpenAI__ReasoningEffort=${{ vars.OPENAI_REASONING_EFFORT || 'low' }}
 
-            # Web admin: accounts made SuperAdmin (comma-separated); admin access also needs a verified email
-            Admin__BootstrapEmails=${{ vars.ADMIN_BOOTSTRAP_EMAILS }}
+            # Web admin: accounts made SuperAdmin (comma-separated); admin access also needs a verified email. Better a
+            # secret than a variable: the run's log shows variables.
+            Admin__BootstrapEmails=${{ secrets.ADMIN_BOOTSTRAP_EMAILS || vars.ADMIN_BOOTSTRAP_EMAILS }}
 
             # Email for the verification and password reset codes. Without it nobody can verify an email, so no new
             # admin gets in and passwords can't be reset.
             Smtp__Host=${{ vars.SMTP_HOST }}
             Smtp__Port=${{ vars.SMTP_PORT || '587' }}
-            Smtp__Username=${{ vars.SMTP_USERNAME }}
+            Smtp__Username=${{ secrets.SMTP_USERNAME || vars.SMTP_USERNAME }}
             Smtp__Password=${{ secrets.SMTP_PASSWORD }}
             Smtp__FromAddress=${{ vars.SMTP_FROM_ADDRESS }}
             Smtp__FromName=StudyJit

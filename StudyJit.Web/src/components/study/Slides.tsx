@@ -6,6 +6,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { downloadFiles } from "@/lib/courses";
+import { keyTaken } from "@/lib/hooks";
 import type { SlideDeck, StudyQuiz } from "@/lib/study";
 import StudyShell, { ShellStat } from "./StudyShell";
 
@@ -113,8 +114,9 @@ export default function Slides({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =
             <button
               key={d.id}
               onClick={() => setDeckId(d.id)}
+              aria-pressed={d.id === deck?.id}
               className={`chip flex-shrink-0 max-w-[16rem] py-1.5 px-3 transition ${
-                d.id === deck?.id ? "bg-brand text-white" : "bg-surface-2 text-muted hover:text-current"
+                d.id === deck?.id ? "bg-btn text-white" : "bg-surface-2 text-muted hover:text-current"
               }`}
               title={d.name}
             >
@@ -236,6 +238,7 @@ function Reader({
   }, [sizes]);
 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reported = useRef("");
   const onScroll = () => {
     const el = scroller.current;
     if (!el || !sizes) return;
@@ -254,7 +257,12 @@ function Reader({
     for (let n = 1; n <= pages; n++) if (topOf(n) <= middle) shown = n;
     const max = el.scrollHeight - el.clientHeight;
     setCurrent(shown);
-    onRead({ page: shown, progress: max > 0 ? top / max : 1 });
+    // To the nearest percent, so the page around the slides isn't drawn again at every pixel.
+    const read = Math.round((max > 0 ? top / max : 1) * 100) / 100;
+    if (reported.current !== `${shown}/${read}`) {
+      reported.current = `${shown}/${read}`;
+      onRead({ page: shown, progress: read });
+    }
     if (resumed && Math.abs(page - resumed) > 1) setResumed(null);
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => savePosition(deck.id, position.current), 250);
@@ -275,6 +283,13 @@ function Reader({
     scrollToPosition(position.current, true);
   };
 
+  // The slide number being typed: it's gone to on Enter or on leaving the box, not at each digit.
+  const [typed, setTyped] = useState<string | null>(null);
+  const goTyped = () => {
+    if (typed && Number(typed) !== current) go(Math.round(Number(typed)));
+    setTyped(null);
+  };
+
   const startOver = () => {
     setResumed(null);
     go(1);
@@ -282,7 +297,7 @@ function Reader({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (keyTaken(e)) return;
       if (["ArrowRight", "PageDown"].includes(e.key)) go(current + 1);
       else if (["ArrowLeft", "PageUp"].includes(e.key)) go(current - 1);
       else if (e.key === "Home") startOver();
@@ -326,8 +341,14 @@ function Reader({
             type="number"
             min={1}
             max={pages}
-            value={current}
-            onChange={(e) => e.target.value && go(Number(e.target.value))}
+            value={typed ?? current}
+            onChange={(e) => setTyped(e.target.value)}
+            onFocus={(e) => e.target.select()}
+            onBlur={goTyped}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") goTyped();
+              if (e.key === "Escape") setTyped(null);
+            }}
             className="input w-20 py-1.5 text-center tabular-nums"
             aria-label="Slide number"
           />
@@ -424,7 +445,8 @@ function PageCanvas({ doc, page, width }: { doc: PDFDocumentProxy; page: number;
       const pdfPage = await doc.getPage(page);
       if (!live || !canvas.current) return;
       const base = pdfPage.getViewport({ scale: 1 });
-      const ratio = window.devicePixelRatio || 1;
+      // Past 2x nothing looks sharper, and a phone's 3x would take over twice the memory and time.
+      const ratio = Math.min(2, window.devicePixelRatio || 1);
       const viewport = pdfPage.getViewport({ scale: (width / base.width) * ratio });
       const el = canvas.current;
       el.width = Math.floor(viewport.width);
@@ -457,17 +479,20 @@ function PageCanvas({ doc, page, width }: { doc: PDFDocumentProxy; page: number;
 
 function DownloadButton({ deck, subtle }: { deck: SlideDeck; subtle?: boolean }) {
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   return (
     <button
       onClick={async () => {
         setBusy(true);
-        await downloadFiles([deck]).catch(() => {});
+        setFailed(false);
+        await downloadFiles([deck]).catch(() => setFailed(true));
         setBusy(false);
       }}
       disabled={busy}
       className={subtle ? "btn-ghost text-sm" : "btn-primary"}
     >
-      {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Download {deck.name}
+      {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+      <span className="min-w-0 break-words">{failed ? "Couldn't download it. Try again" : `Download ${deck.name}`}</span>
     </button>
   );
 }

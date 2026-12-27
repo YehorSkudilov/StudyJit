@@ -4,6 +4,9 @@ import { useParams, useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { useStudyQuiz } from "@/lib/study";
 import { modeInfo } from "@/lib/modes";
+import { quizHref } from "@/lib/courses";
+import { usePageTitle } from "@/lib/hooks";
+import LoadError from "@/components/ui/LoadError";
 import Flashcards from "@/components/study/Flashcards";
 import Guide from "@/components/study/Guide";
 import Learn from "@/components/study/Learn";
@@ -34,19 +37,21 @@ const components = {
 export default function StudyPage() {
   const params = useParams<{ quizId: string; mode: string }>();
   const router = useRouter();
-  const { quiz, error } = useStudyQuiz(params.quizId);
+  const { quiz, error, retry } = useStudyQuiz(params.quizId);
   const info = modeInfo(params.mode);
+
+  usePageTitle(info && (quiz ? `${info.title} · ${quiz.name}` : info.title));
 
   const exit = () => {
     sessionStorage.setItem("selectedQuizId", params.quizId);
-    router.push(quiz ? `/quizDetails/${encodeURIComponent(quiz.name)}` : "/courses");
+    router.push(quiz ? quizHref(quiz) : "/courses");
   };
 
   if (error || !info) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-4 px-6 text-center">
-        <p className="text-xl font-bold">{error ?? "That study mode doesn't exist."}</p>
-        <button className="btn-primary" onClick={() => router.push("/courses")}>
+        {info ? <LoadError message={error!} onRetry={retry} /> : <p className="text-xl font-bold">That study mode doesn&apos;t exist.</p>}
+        <button className="btn-ghost" onClick={() => router.push("/courses")}>
           Back to my courses
         </button>
       </div>
@@ -55,7 +60,7 @@ export default function StudyPage() {
 
   if (!quiz) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-muted">
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-muted" role="status">
         <Loader2 className="w-8 h-8 animate-spin text-brand" />
         Loading {info.title.toLowerCase()}…
       </div>

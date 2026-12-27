@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, Monitor, Moon, Palette, Sun, type LucideIcon } from "lucide-react";
+import { usePageTitle } from "@/lib/hooks";
 import { applyTheme, readTheme, type ThemeChoice } from "@/lib/theme";
 
 const themes: { value: ThemeChoice; label: string; detail: string; icon: LucideIcon }[] = [
@@ -14,6 +15,7 @@ const themes: { value: ThemeChoice; label: string; detail: string; icon: LucideI
 export default function AppSettingsPage() {
   const [theme, setTheme] = useState<ThemeChoice>("system");
   useEffect(() => setTheme(readTheme()), []);
+  usePageTitle("Settings");
 
   return (
     <div className="page">
@@ -83,7 +85,7 @@ function ThemeDropdown({ value, onChange }: { value: ThemeChoice; onChange: (t: 
             exit={{ opacity: 0, y: -6, scale: 0.97 }}
             transition={{ duration: 0.15 }}
             style={{ transformOrigin: "top right" }}
-            className="absolute right-0 z-20 mt-2 w-72 card p-1.5"
+            className="absolute right-0 z-20 mt-2 w-[min(18rem,calc(100vw-2rem))] card p-1.5"
           >
             {themes.map((t) => (
               <li key={t.value}>

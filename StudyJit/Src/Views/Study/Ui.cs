@@ -68,6 +68,27 @@ static class Ui
         return grid;
     }
 
+    /// <summary>Scrolls what was just added under the question into view (on a small phone it lands below the screen).</summary>
+    public static async void Reveal(IView view)
+    {
+        try
+        {
+            // It has a size and a place only after the next layout.
+            await Task.Delay(60);
+            if (view is not Element element)
+                return;
+            var parent = element.Parent;
+            while (parent is not (null or ScrollView))
+                parent = parent.Parent;
+            if (parent is ScrollView scroll)
+                await scroll.ScrollToAsync(element, ScrollToPosition.MakeVisible, true);
+        }
+        catch (Exception)
+        {
+            // Gone from the screen meanwhile.
+        }
+    }
+
     /// <summary>A small vibration for a right or wrong answer, where the device has one.</summary>
     public static void Buzz(bool right)
     {

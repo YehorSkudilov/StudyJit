@@ -32,17 +32,11 @@ public partial class AccountViewModel(ApiClient api, StudyData data, AuthSession
     [ObservableProperty]
     public partial bool IsSaving { get; set; }
 
-    public override async Task OnAppearingAsync()
+    protected override Task OnAppearingAsync() => _loaded ? Task.CompletedTask : LoadAsync<Profile>(() => null, data.ProfileAsync, profile =>
     {
-        if (_loaded)
-            return;
-        await LoadAsync(async () =>
-        {
-            var profile = await data.ProfileAsync();
-            (Name, Email, Bio) = (profile.Name, profile.Email, profile.Bio ?? "");
-            _loaded = true;
-        }, true);
-    }
+        (Name, Email, Bio) = (profile.Name, profile.Email, profile.Bio ?? "");
+        _loaded = true;
+    }, true);
 
     [RelayCommand]
     async Task Save()
@@ -58,11 +52,13 @@ public partial class AccountViewModel(ApiClient api, StudyData data, AuthSession
             await dialogs.Alert("Current password", "Enter your current password to set a new one.");
             return;
         }
+        // The email is what a forgotten password is reset with, so changing it needs the password (when there is one).
+        var changingEmail = !string.Equals(Email.Trim(), session.Email, StringComparison.OrdinalIgnoreCase);
         IsSaving = true;
         try
         {
             await api.UpdateProfileAsync(new UpdateProfileRequest(Name.Trim(), Email.Trim(), Bio,
-                changingPassword ? CurrentPassword : null, changingPassword ? NewPassword : null));
+                (changingPassword || changingEmail) && CurrentPassword.Length > 0 ? CurrentPassword : null, changingPassword ? NewPassword : null));
             await session.SetProfileAsync(Name.Trim(), Email.Trim());
             CurrentPassword = NewPassword = "";
             if (changingPassword)

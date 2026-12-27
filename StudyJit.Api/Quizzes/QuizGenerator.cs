@@ -7,7 +7,8 @@ namespace StudyJit.Api.Quizzes;
 /// Generates one quiz's questions, study guide, key terms and the rest from its topic and linked files, replacing what it
 /// had; or just some of those parts (e.g. only the cheat sheet), leaving the others as they are.
 /// </summary>
-public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSync studySets, GenerationProgress progress, ILogger<QuizGenerator> log)
+public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSync studySets, GenerationProgress progress,
+    QuizGenerationQueue queue, ILogger<QuizGenerator> log)
 {
     static readonly string[] TextExtensions = [".txt", ".md", ".csv", ".json", ".html", ".htm", ".xml", ".rtf"];
     static readonly string[] DocumentExtensions = [".pdf", ".doc", ".docx", ".pptx"];
@@ -25,6 +26,12 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
     const int MaxInlineChars = 600_000;
     const long MaxImageBytes = 10 * 1024 * 1024;
     const int MaxImages = 10;
+    /// <summary>Most image data in all: every request of a generation carries them.</summary>
+    const long MaxImagesBytes = 40 * 1024 * 1024;
+    /// <summary>Bigger files aren't sent to OpenAI to read.</summary>
+    const long MaxDocumentBytes = 200 * 1024 * 1024;
+    /// <summary>Documents read at once, over all the generations running: each can take a lot of memory.</summary>
+    static readonly SemaphoreSlim Reading = new(4, 4);
 
     /// <summary>The files a quiz is made from: its own, its study set's folder's, and for an exam its study sets' (<paramref name="sources"/>).</summary>
     public static Task<List<StoredFile>> FilesOfAsync(ApiDbContext db, Quiz quiz, List<Quiz> sources, CancellationToken ct)
@@ -37,10 +44,34 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
             .ToListAsync(ct);
     }
 
-    /// <summary>Writes the quiz's <paramref name="parts"/> (see <see cref="QuizPart"/>), or all of them when null.</summary>
     static string NaturalKey(string name) =>
         System.Text.RegularExpressions.Regex.Replace(name, @"\d+", m => m.Value.PadLeft(10, '0'));
 
+    static async Task<string?> ReadDocumentAsync(string path, CancellationToken ct)
+    {
+        await Reading.WaitAsync(ct);
+        try
+        {
+            return await Task.Run(() => DocumentText.Read(path), ct);
+        }
+        finally
+        {
+            Reading.Release();
+        }
+    }
+
+    /// <summary>A text file's first <paramref name="chars"/> characters, without reading the rest.</summary>
+    static async Task<string> ReadStartAsync(string path, int chars, CancellationToken ct)
+    {
+        if (chars <= 0)
+            return "";
+        using var reader = new StreamReader(path);
+        var buffer = new char[(int)Math.Min(chars, reader.BaseStream.Length)];
+        var read = await reader.ReadBlockAsync(buffer.AsMemory(), ct);
+        return new string(buffer, 0, read);
+    }
+
+    /// <summary>Writes the quiz's <paramref name="parts"/> (see <see cref="QuizPart"/>), or all of them when null.</summary>
     public async Task GenerateAsync(int quizId, string[]? parts, CancellationToken ct)
     {
         var writing = QuizPart.Normalize(parts) ?? QuizPart.All;
@@ -76,17 +107,19 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
             foreach (var missing in files.Except(present))
                 log.LogWarning("Quiz {QuizId}: {File} is missing on disk.", quizId, missing.Path);
             var documentTexts = await Task.WhenAll(present.Select(f => DocumentExtensions.Contains(Path.GetExtension(f.Name).ToLowerInvariant())
-                ? Task.Run(() => DocumentText.Read(f.Path), ct)
+                ? ReadDocumentAsync(f.Path, ct)
                 : Task.FromResult<string?>(null)));
             var inlined = source.Texts.Sum(t => t.Text.Length);
+            var imageBytes = 0L;
             foreach (var (file, documentText) in present.Zip(documentTexts))
             {
                 var ext = Path.GetExtension(file.Name).ToLowerInvariant();
                 if (TextExtensions.Contains(ext))
                 {
-                    var text = await File.ReadAllTextAsync(file.Path, ct);
-                    source.Texts.Add((file.Name, text.Length > MaxTextChars ? text[..MaxTextChars] : text));
-                    inlined += Math.Min(text.Length, MaxTextChars);
+                    var text = await ReadStartAsync(file.Path, Math.Min(MaxTextChars, MaxInlineChars - inlined), ct);
+                    if (text.Length > 0)
+                        source.Texts.Add((file.Name, text));
+                    inlined += text.Length;
                 }
                 else if (DocumentExtensions.Contains(ext))
                 {
@@ -96,17 +129,23 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
                         source.Texts.Add((file.Name, documentText));
                         inlined += documentText.Length;
                     }
-                    else
+                    else if (file.Size <= MaxDocumentBytes)
                         source.Documents.Add(file.Path);
                 }
-                else if (ImageTypes.TryGetValue(ext, out var mime) && file.Size <= MaxImageBytes && source.Images.Count < MaxImages)
+                else if (ImageTypes.TryGetValue(ext, out var mime) && file.Size <= MaxImageBytes && source.Images.Count < MaxImages
+                    && imageBytes + file.Size <= MaxImagesBytes)
+                {
                     source.Images.Add((mime, await File.ReadAllBytesAsync(file.Path, ct)));
+                    imageBytes += file.Size;
+                }
                 // Audio and video aren't read (yet).
             }
 
             var generated = await openAi.GenerateAsync(source, change => progress.Update(quizId, change), ct);
             progress.Update(quizId, p => p with { Stage = "saving" });
             bool Writes(string part) => writing.Contains(part);
+            // The old ones go only together with the new ones being saved.
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             if (Writes(QuizPart.Questions))
             {
                 await db.QuizQuestions.Where(q => q.QuizId == quizId).ExecuteDeleteAsync(ct);
@@ -148,23 +187,36 @@ public class QuizGenerator(ApiDbContext db, OpenAiQuizClient openAi, StudySetSyn
                 quiz.Summary = generated.Summary;
             if (Writes(QuizPart.CheatSheet))
                 quiz.CheatSheet = generated.CheatSheet;
-            quiz.GenerationStatus = GenerationStatus.Success;
+            quiz.GenerationStatus = Finished(GenerationStatus.Success);
             await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
             log.LogInformation("Quiz {QuizId} generated ({Parts}) with {Count} questions and {Terms} terms.", quizId,
                 string.Join(", ", writing), generated.Questions.Count, generated.Terms.Count);
             if (quiz.Kind == QuizKind.Set)
                 await studySets.SetGeneratedAsync(quizId, QuizPart.Normalize(writing), ct);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The server is stopping: back in the queue for when it's up again (see QuizGenerationWorker).
+            db.ChangeTracker.Clear();
+            await db.Quizzes.Where(q => q.Id == quizId)
+                .ExecuteUpdateAsync(s => s.SetProperty(q => q.GenerationStatus, GenerationStatus.Queued), CancellationToken.None);
+            throw;
+        }
+        catch (Exception e)
         {
             log.LogWarning(e, "Quiz {QuizId} generation failed.", quizId);
             db.ChangeTracker.Clear();
+            var status = Finished(GenerationStatus.Failed);
             await db.Quizzes.Where(q => q.Id == quizId)
-                .ExecuteUpdateAsync(s => s.SetProperty(q => q.GenerationStatus, GenerationStatus.Failed).SetProperty(q => q.QueueNumber, (int?)null), CancellationToken.None);
+                .ExecuteUpdateAsync(s => s.SetProperty(q => q.GenerationStatus, status).SetProperty(q => q.QueueNumber, (int?)null), CancellationToken.None);
         }
         finally
         {
             progress.Finish(quizId);
         }
+
+        // Asked for again while it ran (e.g. more files): it's waiting, not done.
+        string Finished(string status) => queue.IsWaiting(quizId) ? GenerationStatus.Queued : status;
     }
 }

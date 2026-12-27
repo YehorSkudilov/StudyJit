@@ -24,13 +24,18 @@ public record AdminUserRow(
     int Files,
     long StorageBytes,
     bool Pro,
-    DateTimeOffset? ProGrantedUntil);
+    DateTimeOffset? ProGrantedUntil,
+    DateTimeOffset? LastUsedAt,
+    DateTimeOffset? DeactivatedAt,
+    int? DeactivatedDays,
+    bool KeepActive);
 
 public record DashboardResponse(
     int TotalUsers,
     int NewUsers7d,
     int NewUsers30d,
     int DisabledUsers,
+    int DeactivatedUsers,
     int Admins,
     int ProMembers,
     int QuizzesTotal,
@@ -66,6 +71,12 @@ public record GenerationResponse(bool OpenAiConfigured, List<AdminQuizRow> Runni
 
 public record SetDisabledRequest(bool Disabled);
 
+/// <param name="Deactivated">As when it isn't used for a while; false: active again, without a code.</param>
+public record SetDeactivatedRequest(bool Deactivated);
+
+/// <param name="KeepActive">Never deactivated for not being used.</param>
+public record SetKeepActiveRequest(bool KeepActive);
+
 public record CreateUserRequest(string? Email, string? Name, string? Password);
 
 /// <param name="Until">Pro until then (year 9999: for good); null takes it back.</param>
@@ -78,7 +89,7 @@ public record SetProRequest(DateTimeOffset? Until);
 [Route("api/admin")]
 [Authorize(Policy = AuthPolicies.AdminAccess)]
 public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.UserManager<AppUser> userManager, ICurrentUser me, TokenService tokens, FileStorage storage, QuizGenerationQueue queue,
-    OpenAiQuizClient openAi, AdminAccess admins, TimeProvider clock, ILogger<AdminController> log) : ApiControllerBase
+    OpenAiQuizClient openAi, AdminAccess admins, AccountActivity activity, EmailSender email, IConfiguration config, TimeProvider clock, ILogger<AdminController> log) : ApiControllerBase
 {
     const string P = AdminPolicyProvider.Prefix;
 
@@ -97,7 +108,8 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             TotalUsers: await db.Users.CountAsync(ct),
             NewUsers7d: signups.Count(d => d >= since7),
             NewUsers30d: signups.Count,
-            DisabledUsers: await db.Users.CountAsync(u => u.LockoutEnd != null && u.LockoutEnd.Value.Year >= 9999, ct),
+            DisabledUsers: await db.Users.CountAsync(u => u.LockoutEnd >= AccountStatus.DisabledFrom, ct),
+            DeactivatedUsers: await db.AccountUses.CountAsync(u => u.DeactivatedAt != null, ct),
             Admins: await db.AdminUserRoles.Select(r => r.UserId).Distinct().CountAsync(ct),
             ProMembers: await db.Users.CountAsync(u => (u.ProGrantedUntil != null && u.ProGrantedUntil > now)
                 || db.Subscriptions.Any(x => x.UserId == u.Id && !x.Test && ProAccess.EntitledStates.Contains(x.State) && (x.ExpiresAt == null || x.ExpiresAt > now)), ct),
@@ -114,7 +126,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             RecentUsers: await UserRows(db.Users.OrderByDescending(u => u.CreatedAt).Take(8), ct)));
     }
 
-    /// <summary>Up to 300 accounts, newest first. q searches email and name; filter is new, admins, pro or disabled.</summary>
+    /// <summary>Up to 300 accounts, newest first. q searches email and name; filter is new, admins, pro, deactivated or disabled.</summary>
     [HttpGet("users")]
     [Authorize(Policy = P + AdminPermissions.Users)]
     [ProducesResponseType<List<AdminUserRow>>(StatusCodes.Status200OK)]
@@ -134,7 +146,8 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             "admins" => users.Where(u => db.AdminUserRoles.Any(r => r.UserId == u.Id)),
             "pro" => users.Where(u => (u.ProGrantedUntil != null && u.ProGrantedUntil > now)
                 || db.Subscriptions.Any(x => x.UserId == u.Id && ProAccess.EntitledStates.Contains(x.State) && (x.ExpiresAt == null || x.ExpiresAt > now))),
-            "disabled" => users.Where(u => u.LockoutEnd != null && u.LockoutEnd.Value.Year >= 9999),
+            "deactivated" => users.Where(u => db.AccountUses.Any(x => x.UserId == u.Id && x.DeactivatedAt != null)),
+            "disabled" => users.Where(u => u.LockoutEnd >= AccountStatus.DisabledFrom),
             _ => users,
         };
         return Ok(await UserRows(users.OrderByDescending(u => u.CreatedAt).Take(300), ct));
@@ -169,14 +182,14 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
     [ProducesResponseType<ErrorResponse>(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> CreateUser(CreateUserRequest request, CancellationToken ct)
     {
-        var email = request.Email?.Trim() ?? "";
+        var address = request.Email?.Trim() ?? "";
         var name = request.Name?.Trim() ?? "";
-        if (email.Length == 0 || name.Length == 0 || string.IsNullOrEmpty(request.Password))
+        if (address.Length == 0 || name.Length == 0 || string.IsNullOrEmpty(request.Password))
             return BadRequestError("Email, name, and password are required.");
-        if (await userManager.FindByEmailAsync(email) != null)
+        if (await userManager.FindByEmailAsync(address) != null)
             return ConflictError("An account with this email already exists.");
 
-        var user = new AppUser { UserName = email, Email = email, Name = name, CreatedAt = clock.GetUtcNow() };
+        var user = new AppUser { UserName = address, Email = address, Name = name, CreatedAt = clock.GetUtcNow() };
         var result = await userManager.CreateAsync(user, request.Password);
         if (!result.Succeeded)
             return BadRequestError(result.Errors.First().Description);
@@ -205,11 +218,61 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
         return Ok(Success());
     }
 
+    /// <summary>
+    /// Deactivates the account as not being used for a while does (Auth/AccountActivity.cs): signed out everywhere, nothing
+    /// deleted, open again with a code emailed to its owner when they sign in. Or reactivates it, without a code.
+    /// </summary>
+    [HttpPost("users/{id}/deactivated")]
+    [Authorize(Policy = P + AdminPermissions.UsersManage)]
+    public async Task<IActionResult> SetDeactivated(string id, SetDeactivatedRequest request, CancellationToken ct)
+    {
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == id, ct);
+        if (user == null)
+            return NotFoundError("User not found.");
+        if (await IsSuperAdminAsync(id, ct) && !await IsSuperAdminAsync(me.Id, ct))
+            return Error(StatusCodes.Status403Forbidden, "Only a SuperAdmin can change a SuperAdmin.");
+
+        if (request.Deactivated)
+        {
+            // Whoever's never deactivated on their own isn't by hand either: they couldn't come back, or come back at once.
+            if (AdminBootstrapper.IsBootstrapEmail(config, user.Email) || await db.AdminUserRoles.AnyAsync(r => r.UserId == id, ct))
+                return BadRequestError("An admin's account can't be deactivated. Take the role away first, or disable it.");
+            if (!email.IsAvailable || string.IsNullOrWhiteSpace(user.Email))
+                return BadRequestError("No code could reach them to come back: email isn't set up on the server, or the account has none.");
+            if (!user.EmailConfirmed)
+                return BadRequestError("Their email isn't verified, so the code to come back might not reach them.");
+            await activity.DeactivateAsync(id, ct);
+        }
+        else
+            await activity.ReactivateAsync(id, ct: ct);
+        log.LogInformation("Admin {Admin} {Action} the account {User}", me.Id, request.Deactivated ? "deactivated" : "reactivated", id);
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Never deactivate this account for not being used (e.g. the one the stores' reviewers sign in with), or treat it like
+    /// the others again, its days counted from now.
+    /// </summary>
+    [HttpPost("users/{id}/keep-active")]
+    [Authorize(Policy = P + AdminPermissions.UsersManage)]
+    public async Task<IActionResult> SetKeepActive(string id, SetKeepActiveRequest request, CancellationToken ct)
+    {
+        if (!await db.Users.AnyAsync(u => u.Id == id, ct))
+            return NotFoundError("User not found.");
+        if (await IsSuperAdminAsync(id, ct) && !await IsSuperAdminAsync(me.Id, ct))
+            return Error(StatusCodes.Status403Forbidden, "Only a SuperAdmin can change a SuperAdmin.");
+        await activity.SetKeepActiveAsync(id, request.KeepActive, ct);
+        log.LogInformation("Admin {Admin} set never deactivate={Keep} on {User}", me.Id, request.KeepActive, id);
+        return NoContent();
+    }
+
     [HttpPost("users/{id}/sign-out")]
     [Authorize(Policy = P + AdminPermissions.UsersManage)]
     [ProducesResponseType<SuccessResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> SignOutEverywhere(string id, CancellationToken ct)
     {
+        if (await IsSuperAdminAsync(id, ct) && !await IsSuperAdminAsync(me.Id, ct))
+            return Error(StatusCodes.Status403Forbidden, "Only a SuperAdmin can sign out a SuperAdmin.");
         await tokens.RevokeAllAsync(id, ct);
         return Ok(Success());
     }
@@ -277,7 +340,7 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             .ExecuteUpdateAsync(s => s.SetProperty(q => q.GenerationStatus, GenerationStatus.Queued), ct);
         if (updated == 0)
             return NotFoundError("Quiz not found, or it's generating right now.");
-        await queue.EnqueueAsync(id, ct: ct);
+        await queue.EnqueueAsync(id, ct: CancellationToken.None);
         return Ok(Success());
     }
 
@@ -294,13 +357,16 @@ public class AdminController(ApiDbContext db, Microsoft.AspNetCore.Identity.User
             Files = db.Files.Count(f => f.UserId == u.Id),
             Storage = db.Files.Where(f => f.UserId == u.Id).Sum(f => (long?)f.Size) ?? 0,
             Roles = db.AdminUserRoles.Where(r => r.UserId == u.Id).OrderBy(r => r.RoleName).Select(r => r.RoleName).ToList(),
+            Use = db.AccountUses.FirstOrDefault(x => x.UserId == u.Id),
+            LastSession = db.RefreshTokens.Where(t => t.UserId == u.Id).Max(t => (DateTimeOffset?)t.CreatedAt),
             Subscribed = db.Subscriptions.Any(x => x.UserId == u.Id && ProAccess.EntitledStates.Contains(x.State) && (x.ExpiresAt == null || x.ExpiresAt > now)),
         }).ToListAsync(ct);
         return rows.Select(r =>
         {
             var granted = r.User.ProGrantedUntil is { } g && g > now ? g : (DateTimeOffset?)null;
-            return new AdminUserRow(r.User.Id, r.User.Email ?? "", r.User.Name, r.User.CreatedAt, r.Roles, AccountStatus.Of(r.User, now),
-                r.User.EmailConfirmed, r.Quizzes, r.Files, r.Storage, r.Subscribed || granted != null, granted);
+            return new AdminUserRow(r.User.Id, r.User.Email ?? "", r.User.Name, r.User.CreatedAt, r.Roles, AccountStatus.Of(r.User, r.Use?.DeactivatedAt != null, now),
+                r.User.EmailConfirmed, r.Quizzes, r.Files, r.Storage, r.Subscribed || granted != null, granted,
+                r.Use?.LastUsedAt is { } used && !(r.LastSession > used) ? used : r.LastSession, r.Use?.DeactivatedAt, r.Use?.DeactivatedDays, r.Use?.KeepActive ?? false);
         }).ToList();
     }
 

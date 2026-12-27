@@ -35,6 +35,7 @@ export function CheatSheetFormatPicker({
           return (
             <button
               key={c.size ?? "keep"}
+              aria-pressed={on}
               onClick={() => onChange(c.size ? { size: c.size, handwritten: value?.handwritten ?? false } : null)}
               className={`rounded-xl border px-3 py-2.5 text-left transition ${on ? "border-brand bg-brand-soft" : "border-stroke hover:bg-surface-2"}`}
             >
@@ -141,15 +142,16 @@ export default function RegenerateModal({
     <Modal isOpen={isOpen} onClose={onClose} locked={busy} title={`Regenerate ${what}`} icon={<RefreshCw className="w-5 h-5" />} width="max-w-xl">
       <div className="flex flex-col gap-5">
         <div>
-          <label className="label">What to rewrite</label>
+          <span className="label">What to rewrite</span>
           <div className="flex flex-wrap gap-2 mb-3">
             {presets.map((p) => {
               const on = p.parts.length === parts.size && p.parts.every((x) => parts.has(x));
               return (
                 <button
                   key={p.label}
+                  aria-pressed={on}
                   onClick={() => setParts(new Set(p.parts))}
-                  className={`chip transition ${on ? "bg-brand text-white" : "bg-surface-2 text-muted hover:text-foreground"}`}
+                  className={`chip transition ${on ? "bg-btn text-white" : "bg-surface-2 text-muted hover:text-foreground"}`}
                 >
                   {p.label}
                 </button>
@@ -162,6 +164,8 @@ export default function RegenerateModal({
               return (
                 <li key={p.part}>
                   <button
+                    role="checkbox"
+                    aria-checked={on}
                     onClick={() => toggle(p.part)}
                     className={`w-full flex items-center gap-3 rounded-xl border px-3 py-2 text-left transition ${on ? "border-brand bg-brand-soft" : "border-stroke hover:bg-surface-2"}`}
                   >
@@ -187,12 +191,12 @@ export default function RegenerateModal({
 
         {parts.has("cheat_sheet") && (
           <div>
-            <label className="label">Cheat sheet size</label>
+            <span className="label">Cheat sheet size</span>
             <CheatSheetFormatPicker value={sheet} onChange={setSheet} keepOption={several || !format} />
           </div>
         )}
 
-        {error && <p className="text-sm text-red-500">{error}</p>}
+        {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
         <button onClick={go} className="btn-primary py-3" disabled={busy || parts.size === 0}>
           {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <RefreshCw className="w-5 h-5" />}
           {everything ? "Regenerate everything" : `Rewrite ${parts.size} part${parts.size === 1 ? "" : "s"}`}

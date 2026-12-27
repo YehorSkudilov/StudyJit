@@ -36,8 +36,39 @@ public class StudyData(ApiClient api, LocalStore store, ConnectionState connecti
 
     public Course? CachedCourse(int id) => CachedCourses()?.FirstOrDefault(c => c.Id == id);
 
-    /// <summary>A course's study sets and exams, or with <paramref name="courseId"/> null every one; newest first.</summary>
-    public async Task<List<QuizSummary>> QuizzesAsync(int? courseId) => Of(await FetchAsync(QuizzesKey, () => api.QuizzesAsync(null)), courseId);
+    /// <summary>
+    /// A course's study sets and exams (which take the place of that course's in the saved list), or with
+    /// <paramref name="courseId"/> null every one; newest first.
+    /// </summary>
+    public Task<List<QuizSummary>> QuizzesAsync(int? courseId) => courseId is { } id
+        ? FetchAsync(() => api.QuizzesAsync(id), quizzes => SaveCourseQuizzes(id, quizzes), () => CachedQuizzes(id))
+        : FetchAsync(QuizzesKey, () => api.QuizzesAsync(null));
+
+    // The saved list is changed by reading it, changing it and saving it: one at a time.
+    readonly Lock _quizzes = new();
+
+    void SaveCourseQuizzes(int courseId, List<QuizSummary> quizzes)
+    {
+        lock (_quizzes)
+        {
+            // Nothing saved yet: the first download brings the whole list.
+            if (store.Get<List<QuizSummary>>(QuizzesKey) is { } all)
+                store.Put(QuizzesKey, all.Where(q => q.CourseId != courseId).Concat(quizzes).OrderByDescending(q => q.Id).ToList());
+        }
+    }
+
+    /// <summary>Where one set's generation is at, without its content; null when that can't be told now.</summary>
+    public async Task<QuizSummary?> QuizStatusAsync(int id)
+    {
+        try
+        {
+            return await Task.Run(() => api.QuizStatusAsync(id));
+        }
+        catch (ApiException)
+        {
+            return null;
+        }
+    }
 
     public List<QuizSummary>? CachedQuizzes(int? courseId) => store.Get<List<QuizSummary>>(QuizzesKey) is { } all ? Of(all, courseId) : null;
 
@@ -61,10 +92,13 @@ public class StudyData(ApiClient api, LocalStore store, ConnectionState connecti
     public void SetLastScore(int quizId, double percent)
     {
         var score = Math.Round((decimal)percent, 2);
-        if (store.Get<List<QuizSummary>>(QuizzesKey) is { } all && all.FirstOrDefault(q => q.Id == quizId) is { } summary)
+        lock (_quizzes)
         {
-            summary.LastScore = score;
-            store.Put(QuizzesKey, all);
+            if (store.Get<List<QuizSummary>>(QuizzesKey) is { } all && all.FirstOrDefault(q => q.Id == quizId) is { } summary)
+            {
+                summary.LastScore = score;
+                store.Put(QuizzesKey, all);
+            }
         }
         if (CachedQuiz(quizId) is { } quiz)
         {
@@ -77,7 +111,7 @@ public class StudyData(ApiClient api, LocalStore store, ConnectionState connecti
     /// Downloads ahead everything needed offline: the courses, every study set and exam, each course's files and folders,
     /// and the full content of every set that's ready (again only for those that changed). Sets that are gone are removed.
     /// </summary>
-    public async Task DownloadAllAsync(CancellationToken ct = default)
+    public async Task DownloadAllAsync()
     {
         var courses = await api.CoursesAsync();
         store.Put(CoursesKey, courses);
@@ -85,24 +119,23 @@ public class StudyData(ApiClient api, LocalStore store, ConnectionState connecti
         store.Put(QuizzesKey, quizzes);
         connection.Report(true);
 
-        foreach (var course in courses)
+        await Parallel.ForEachAsync(courses, AtOnce, async (course, _) =>
         {
-            ct.ThrowIfCancellationRequested();
             store.Put(FilesKey(course.Id), await api.FilesAsync(course.Id));
             store.Put(FoldersKey(course.Id), await api.FoldersAsync(course.Id));
-        }
+        });
 
         var ready = quizzes.Where(q => q.GenerationStatus == GenerationStatus.Success).ToList();
-        foreach (var quiz in ready)
+        var saved = store.Keys("quiz:").ToHashSet();
+        await Parallel.ForEachAsync(ready, AtOnce, async (quiz, _) =>
         {
-            ct.ThrowIfCancellationRequested();
-            // A regenerated set has new questions (new ids): what the list says tells whether the saved copy is still it.
+            // A regenerated set has a new version: what the list says tells whether the saved copy is still it.
             var fingerprint = Fingerprint(quiz);
-            if (store.Meta($"fingerprint:{quiz.Id}") == fingerprint && CachedQuiz(quiz.Id) != null)
-                continue;
+            if (saved.Contains(QuizKey(quiz.Id)) && store.Meta($"fingerprint:{quiz.Id}") == fingerprint)
+                return;
             store.Put(QuizKey(quiz.Id), await api.QuizAsync(quiz.Id));
             store.SetMeta($"fingerprint:{quiz.Id}", fingerprint);
-        }
+        });
 
         var keep = quizzes.Select(q => QuizKey(q.Id)).ToHashSet();
         foreach (var key in store.Keys("quiz:").Where(k => !keep.Contains(k)))
@@ -112,24 +145,33 @@ public class StudyData(ApiClient api, LocalStore store, ConnectionState connecti
             store.Remove(key);
     }
 
-    static string Fingerprint(QuizSummary q) => $"{q.GenerationStatus}|{q.Name}|{string.Join(',', q.Questions.Select(x => x.Id))}";
+    static string Fingerprint(QuizSummary q) => $"{q.GenerationStatus}|{q.Name}|{q.Version ?? string.Join(',', q.Questions.Select(x => x.Id))}";
 
-    /// <summary>From the server (saving the answer); when it can't be reached, the saved copy if there is one.</summary>
-    async Task<T> FetchAsync<T>(string key, Func<Task<T>> fetch) where T : class
+    // A few requests at a time: one after another takes as many round trips as there are courses.
+    static readonly ParallelOptions AtOnce = new() { MaxDegreeOfParallelism = 4 };
+
+    Task<T> FetchAsync<T>(string key, Func<Task<T>> fetch) where T : class =>
+        FetchAsync(fetch, value => store.Put(key, value), () => store.Get<T>(key));
+
+    /// <summary>
+    /// From the server (saving the answer); when it can't be reached, the saved copy if there is one. Off the UI thread:
+    /// reading the answer and saving it take a moment, and the screen would stand still for it.
+    /// </summary>
+    Task<T> FetchAsync<T>(Func<Task<T>> fetch, Action<T> save, Func<T?> saved) where T : class => Task.Run(async () =>
     {
         try
         {
             var value = await fetch();
-            store.Put(key, value);
+            save(value);
             connection.Report(true);
             return value;
         }
         catch (ApiException e) when (e.IsOffline)
         {
             connection.Report(false);
-            if (store.Get<T>(key) is { } cached)
+            if (saved() is { } cached)
                 return cached;
             throw new ApiException("You're offline, and this hasn't been saved on this device yet. It will be once you're back online.");
         }
-    }
+    });
 }

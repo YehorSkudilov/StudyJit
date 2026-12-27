@@ -11,11 +11,15 @@ import {
   UploadCloud,
   Trash2,
 } from "lucide-react";
-import { useState, DragEvent } from "react";
+import { useRef, useState, DragEvent } from "react";
 
 type UploadItem =
-  | { type: "file"; file: File }
-  | { type: "youtube"; url: string };
+  | { type: "file"; key: string; file: File }
+  | { type: "youtube"; key: string; url: string };
+
+let added = 0;
+/** Tells the items apart: two files may have the same name. */
+const newKey = () => `item-${++added}`;
 
 type FileUploadPopupProps = {
   isOpen: boolean;
@@ -50,6 +54,7 @@ export default function FileUploadPopup({
   const [error, setError] = useState<string>("");
   const [isDragging, setIsDragging] = useState(false);
   const [youtubeUrl, setYoutubeUrl] = useState("");
+  const chooser = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
@@ -61,24 +66,28 @@ export default function FileUploadPopup({
   };
 
   /* ---------------- File Handling ---------------- */
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files ? Array.from(e.target.files) : [];
-    const newItems = files.map((file) => ({ type: "file" as const, file }));
-    setUploadItems((prev) => [...prev, ...newItems]);
+  const addFiles = (files: File[]) => {
+    setUploadItems((prev) => [...prev, ...files.map((file) => ({ type: "file" as const, key: newKey(), file }))]);
     setError("");
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    addFiles(e.target.files ? Array.from(e.target.files) : []);
+    // So the same file can be chosen again after removing it.
+    e.target.value = "";
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    const files = Array.from(e.dataTransfer.files);
-    const newItems = files.map((file) => ({ type: "file" as const, file }));
-    setUploadItems((prev) => [...prev, ...newItems]);
+    // What's being uploaded is settled; files dropped now would be left out.
+    if (isUploading) return setError("Wait for this upload to finish, then add more files.");
+    addFiles(Array.from(e.dataTransfer.files));
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (!isDragging) setIsDragging(true);
+    if (!isDragging && !isUploading) setIsDragging(true);
   };
 
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
@@ -86,18 +95,7 @@ export default function FileUploadPopup({
     setIsDragging(false);
   };
 
-  const handleRemoveItem = (name: string) => {
-    setUploadItems((prev) =>
-      prev.filter((item) =>
-        item.type === "file" ? item.file.name !== name : item.url !== name
-      )
-    );
-    setUploadProgress((prev) => {
-      const copy = { ...prev };
-      delete copy[name];
-      return copy;
-    });
-  };
+  const handleRemoveItem = (key: string) => setUploadItems((prev) => prev.filter((item) => item.key !== key));
 
   /* ---------------- YouTube Handling ---------------- */
   const handleAddYoutube = () => {
@@ -115,7 +113,7 @@ export default function FileUploadPopup({
     );
     if (alreadyExists) return setError("This YouTube link is already added.");
 
-    setUploadItems((prev) => [...prev, { type: "youtube", url: trimmed }]);
+    setUploadItems((prev) => [...prev, { type: "youtube", key: newKey(), url: trimmed }]);
     setYoutubeUrl("");
     setError("");
   };
@@ -132,22 +130,12 @@ export default function FileUploadPopup({
 
     try {
       for (const item of uploadItems) {
-        if (item.type === "file") {
-          await onFileUpload(item.file, (progress) =>
-            setUploadProgress((prev) => ({
-              ...prev,
-              [item.file.name]: progress,
-            }))
-          );
-        } else if (item.type === "youtube") {
-          const nameKey = `YT: ${item.url}`;
-          setUploadProgress((prev) => ({ ...prev, [nameKey]: 0 }));
-
-          // ✅ FIXED: Use parent handler with progress callback - NO EventSource!
-          await onYouTubeUpload(item.url, (progress) => {
-            setUploadProgress((prev) => ({ ...prev, [nameKey]: progress }));
-          });
-        }
+        const onProgress = (progress: number) => setUploadProgress((prev) => ({ ...prev, [item.key]: progress }));
+        onProgress(0);
+        if (item.type === "file") await onFileUpload(item.file, onProgress);
+        else await onYouTubeUpload(item.url, onProgress);
+        // Gone from the list once it's up, so trying again after a failure doesn't upload it twice.
+        handleRemoveItem(item.key);
       }
 
       reset();
@@ -183,15 +171,18 @@ export default function FileUploadPopup({
             <span className="w-14 h-14 rounded-2xl bg-brand-soft text-brand flex items-center justify-center"><UploadCloud className="w-7 h-7" /></span>
             <p className="text-sm">
               Drag & drop files here or{" "}
-              <label
-                htmlFor="fileInput"
-                className="text-brand font-semibold cursor-pointer hover:underline"
+              <button
+                type="button"
+                onClick={() => chooser.current?.click()}
+                disabled={isUploading}
+                className="text-brand font-semibold hover:underline disabled:opacity-50"
               >
                 browse
-              </label>
+              </button>
             </p>
             <input
-              id="fileInput"
+              ref={chooser}
+              aria-label="Files to upload"
               type="file"
               multiple
               onChange={handleFileChange}
@@ -202,21 +193,19 @@ export default function FileUploadPopup({
 
           {uploadItems.length > 0 && (
             <div className="max-h-[40vh] overflow-y-auto flex flex-col gap-3">
-              {uploadItems.map((item, idx) => {
-                const key =
-                  item.type === "file" ? item.file.name : `YT: ${item.url}`;
-                const progress = uploadProgress[key];
+              {uploadItems.map((item) => {
+                const progress = uploadProgress[item.key];
                 return (
                   <div
-                    key={idx}
+                    key={item.key}
                     className="flex items-start gap-3 p-3 bg-surface-2 rounded-xl"
                   >
                     {item.type === "file" ? (
-                      <File className="w-6 h-6 text-brand" />
+                      <File className="w-6 h-6 text-brand flex-shrink-0" />
                     ) : (
-                      <Youtube className="w-6 h-6 text-red-600" />
+                      <Youtube className="w-6 h-6 text-red-600 flex-shrink-0" />
                     )}
-                    <div className="flex flex-col w-full">
+                    <div className="flex flex-col flex-1 min-w-0">
                       <span className="font-medium break-all">
                         {item.type === "file"
                           ? item.file.name
@@ -243,8 +232,10 @@ export default function FileUploadPopup({
                     </div>
                     {!isUploading && (
                       <button
-                        onClick={() => handleRemoveItem(key)}
-                        className="text-red-500 hover:text-red-700"
+                        type="button"
+                        onClick={() => handleRemoveItem(item.key)}
+                        aria-label={`Remove ${item.type === "file" ? item.file.name : item.url}`}
+                        className="p-2 -m-2 text-red-500 hover:text-red-700"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -262,6 +253,7 @@ export default function FileUploadPopup({
     <Link2 className="w-5 h-5 text-muted shrink-0" />
     <input
       type="url"
+      aria-label="YouTube link"
       placeholder="https://www.youtube.com/watch?v=..."
       value={youtubeUrl}
       onChange={(e) => setYoutubeUrl(e.target.value)}
@@ -275,14 +267,14 @@ export default function FileUploadPopup({
     disabled={isUploading || !youtubeUrl.trim()}
     className="btn w-full sm:w-auto text-white bg-red-600 hover:bg-red-700 px-4 py-2"
   >
-    <Youtube className="w-4 h-4" /> <span className="hidden sm:inline">Add</span>
+    <Youtube className="w-4 h-4" /> <span>Add</span>
   </button>
 </div>
 
         {/* Error Message */}
         {error && (
-          <div className="flex items-center gap-2 text-red-500 text-sm">
-            <AlertCircle className="w-4 h-4" /> {error}
+          <div role="alert" className="flex items-center gap-2 text-red-500 text-sm">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" /> {error}
           </div>
         )}
 

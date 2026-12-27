@@ -62,7 +62,9 @@ public class AppStoreBilling(ApiDbContext db, IHttpClientFactory http, AppStoreO
             throw new InvalidOperationException("This App Store subscription is already linked to a different StudyJit account.");
         // The app sends the account's id with each payment (appAccountToken).
         if (row == null && info.AppAccountToken is { } token && Guid.TryParse(token, out var tokenUser) &&
-            Guid.TryParse(userId, out var user) && tokenUser != user)
+            Guid.TryParse(userId, out var user) && tokenUser != user
+            // One bought by an account that's been deleted goes to whoever holds it now: nobody else could use it.
+            && await db.Users.AnyAsync(u => u.Id == tokenUser.ToString(), ct))
             throw new InvalidOperationException("This App Store subscription was bought from a different StudyJit account.");
         if (row == null)
             db.Subscriptions.Add(row = new Subscription { UserId = userId, Provider = Provider, PurchaseToken = info.OriginalTransactionId });

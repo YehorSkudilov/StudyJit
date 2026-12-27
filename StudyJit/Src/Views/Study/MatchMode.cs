@@ -6,7 +6,7 @@ namespace StudyJit.Views.Study;
 /// <summary>Match: pair terms with their definitions against the clock; a wrong pair adds a second. Best time kept.</summary>
 public class MatchMode : ModeView
 {
-    const int Pairs = 6;
+    const int Pairs = 6, Gap = 10;
     static readonly TimeSpan Penalty = TimeSpan.FromSeconds(1);
 
     record Tile(int Pair, string Text, bool IsTerm);
@@ -37,14 +37,18 @@ public class MatchMode : ModeView
 
     void Begin()
     {
+        Stop();
+        // The whole board on one screen, as it's played against the clock: smaller tiles, with less text, on a small one.
+        var tileHeight = Math.Clamp((Host.BodyHeight - (Pairs - 1) * Gap) / Pairs, 62, 96);
+        var isSmall = tileHeight < 84;
         var terms = StudyItems.Sample(Quiz.Terms, Pairs);
-        var tiles = StudyItems.Shuffle(terms.SelectMany((t, i) => new[] { new Tile(i, t.Name, true), new Tile(i, Shorten(t.Definition), false) }));
+        var tiles = StudyItems.Shuffle(terms.SelectMany((t, i) => new[] { new Tile(i, t.Name, true), new Tile(i, Shorten(t.Definition, isSmall ? 72 : 110), false) }));
         _tiles.Clear();
         _picked = null;
         _matched = 0;
         _penalty = TimeSpan.Zero;
 
-        var grid = new Grid { ColumnDefinitions = [new(GridLength.Star), new(GridLength.Star)], ColumnSpacing = 10, RowSpacing = 10 };
+        var grid = new Grid { ColumnDefinitions = [new(GridLength.Star), new(GridLength.Star)], ColumnSpacing = Gap, RowSpacing = Gap };
         for (var i = 0; i < tiles.Count; i++)
         {
             if (i % 2 == 0)
@@ -54,9 +58,10 @@ public class MatchMode : ModeView
             {
                 Text = tile.Text,
                 Style = Ui.Style("ChoiceButton"),
-                FontSize = tile.IsTerm ? 15 : 13,
+                FontSize = tile.IsTerm ? 15 : isSmall ? 12 : 13,
+                Padding = isSmall ? new(8, 4) : new(14, 10),
                 FontFamily = tile.IsTerm ? "OpenSansSemibold" : "OpenSansRegular",
-                MinimumHeightRequest = 96,
+                MinimumHeightRequest = tileHeight,
             };
             button.Clicked += (_, _) => _ = PickAsync(button);
             _tiles[button] = tile;
@@ -74,7 +79,7 @@ public class MatchMode : ModeView
 
     TimeSpan Elapsed => DateTime.UtcNow - _startedAt + _penalty;
 
-    static string Shorten(string text) => text.Length > 110 ? text[..107].TrimEnd() + "…" : text;
+    static string Shorten(string text, int most) => text.Length > most ? text[..(most - 1)].TrimEnd() + "…" : text;
 
     async Task PickAsync(Button button)
     {
@@ -120,8 +125,10 @@ public class MatchMode : ModeView
             t.BackgroundColor = Ui.Color("DangerSoft");
         }
         await Task.Delay(350);
-        Reset(first);
-        Reset(button);
+        // Tapped again meanwhile: picked (or matched), and stays so.
+        foreach (var t in new[] { first, button })
+            if (t != _picked && t.IsEnabled)
+                Reset(t);
     }
 
     static void Reset(Button button)

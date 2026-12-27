@@ -5,6 +5,7 @@ import { Check, CornerDownLeft, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Item } from "@/lib/study";
 import { isRight } from "@/lib/study";
+import { keyTaken } from "@/lib/hooks";
 
 const kindLabel = { mcq: "Multiple choice", tf: "True or false", written: "Written" };
 
@@ -34,7 +35,7 @@ export default function ItemView({
   useEffect(() => {
     if (!keyboard || locked) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      if (keyTaken(e) || e.repeat) return;
       if (item.kind === "mcq") {
         const n = Number(e.key);
         if (n >= 1 && n <= item.options.length) onAnswer(item.options[n - 1]);
@@ -55,7 +56,7 @@ export default function ItemView({
           {(item.kind === "written" && item.label) || kindLabel[item.kind]}
         </span>
       </div>
-      <h2 className="text-xl sm:text-2xl font-bold leading-snug">{item.prompt}</h2>
+      <h2 className="text-xl sm:text-2xl font-bold leading-snug break-words">{item.prompt}</h2>
 
       {item.kind === "mcq" && (
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
@@ -66,6 +67,7 @@ export default function ItemView({
             return (
               <motion.button
                 key={opt}
+                aria-pressed={chosen}
                 disabled={locked}
                 onClick={() => onAnswer(opt)}
                 initial={{ opacity: 0, y: 10 }}
@@ -92,13 +94,13 @@ export default function ItemView({
                       : state === "wrong"
                       ? "bg-red-500 text-white"
                       : state === "chosen"
-                      ? "bg-brand text-white"
+                      ? "bg-btn text-white"
                       : "bg-surface-2 text-muted"
                   }`}
                 >
                   {state === "right" ? <Check className="w-4 h-4" /> : state === "wrong" ? <X className="w-4 h-4" /> : i + 1}
                 </span>
-                <span className="font-medium leading-snug pt-0.5">{opt}</span>
+                <span className="font-medium leading-snug pt-0.5 min-w-0 break-words">{opt}</span>
               </motion.button>
             );
           })}
@@ -118,6 +120,7 @@ export default function ItemView({
               return (
                 <motion.button
                   key={String(value)}
+                  aria-pressed={chosen}
                   disabled={locked}
                   onClick={() => onAnswer(value)}
                   whileTap={locked ? undefined : { scale: 0.97 }}
@@ -197,6 +200,7 @@ function WrittenAnswer({
           if (!submitOnEnter) onAnswer(e.target.value);
         }}
         placeholder="Type your answer"
+        aria-label="Your answer"
         className={`input text-lg py-3.5 ${
           revealed ? (correct ? "border-emerald-500 bg-emerald-500/10" : "border-red-500 bg-red-500/10") : ""
         }`}

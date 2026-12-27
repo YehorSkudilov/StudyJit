@@ -26,9 +26,18 @@ public abstract class ModeView : ContentView
     /// <summary>Builds the first screen.</summary>
     protected abstract void Start();
 
-    /// <summary>The page is going away: stop timers.</summary>
+    /// <summary>Stops the timers: a round is over, or the page has been closed.</summary>
     public virtual void Stop()
     {
+    }
+
+    /// <summary>The page was closed: nothing runs on, and nothing more is recorded.</summary>
+    protected bool IsClosed { get; private set; }
+
+    internal void Close()
+    {
+        IsClosed = true;
+        Stop();
     }
 
     /// <summary>Puts <paramref name="view"/> on screen in place of what was there, eased in.</summary>
@@ -51,6 +60,7 @@ public class StudyPage : ContentPage, IQueryAttributable
     int _id;
     StudyMode _which;
     ModeView? _view;
+    bool _closed, _leaving;
 
     public StudyPage(ApiClient api, StudyData data, StudyProgress progress, DialogService dialogs)
     {
@@ -67,7 +77,8 @@ public class StudyPage : ContentPage, IQueryAttributable
             WidthRequest = 40, HeightRequest = 40, Padding = 9, CornerRadius = 20,
             BackgroundColor = Ui.Color("Surface2"),
         };
-        close.Clicked += async (_, _) => await Shell.Current.GoToAsync("..");
+        SemanticProperties.SetDescription(close, "Close");
+        close.Clicked += async (_, _) => await ExitAsync();
         _mode = new Label { Style = Ui.Style("Overline") };
         _title = new Label { FontFamily = "OpenSansSemibold", FontSize = 16, LineBreakMode = LineBreakMode.TailTruncation };
         _stat = new Label { FontFamily = "OpenSansSemibold", FontSize = 14, TextColor = Ui.Color("Accent2"), VerticalOptions = LayoutOptions.Center };
@@ -84,6 +95,7 @@ public class StudyPage : ContentPage, IQueryAttributable
         root.Add(new VerticalStackLayout { Padding = new(14, 6, 14, 0), Children = { header, _progress } }, 0, 0);
         root.Add(_scroll, 0, 1);
         Content = root;
+        Unloaded += (_, _) => CloseIfGone();
     }
 
     internal ApiClient Api { get; }
@@ -110,14 +122,17 @@ public class StudyPage : ContentPage, IQueryAttributable
         _body.Content = new ActivityIndicator { IsRunning = true, Margin = new(0, 60) };
         try
         {
-            // The saved copy when offline, so every mode works without a connection (but Exam answers' AI marking).
-            Quiz = await Data.QuizAsync(_id);
+            // The saved copy: the set's page has just fetched it, so the mode opens at once, and works without a connection
+            // (but Exam answers' AI marking).
+            Quiz = await Task.Run(() => Data.CachedQuiz(_id)) is { GenerationStatus: GenerationStatus.Success } saved ? saved : await Data.QuizAsync(_id);
         }
         catch (Exception e)
         {
             _body.Content = Ui.Caption(e is ApiException ? e.Message : "Couldn't load this study set.", TextAlignment.Center);
             return;
         }
+        if (_closed || _view != null)
+            return;
         _title.Text = Quiz.Name;
         _view = _which switch
         {
@@ -139,9 +154,17 @@ public class StudyPage : ContentPage, IQueryAttributable
     protected override void OnDisappearing()
     {
         base.OnDisappearing();
-        // Popped off (closed), not covered: nothing comes back to this one.
-        if (Shell.Current?.Navigation.NavigationStack.Contains(this) != true)
-            _view?.Stop();
+        // Shell takes a closed page off its stack only after this, so whether it was closed or just covered is seen a moment later.
+        Dispatcher.Dispatch(CloseIfGone);
+    }
+
+    // Closed, not covered: nothing comes back to this one, so its timers stop.
+    void CloseIfGone()
+    {
+        if (_closed || Shell.Current?.Navigation.NavigationStack.Contains(this) == true)
+            return;
+        _closed = true;
+        _view?.Close();
     }
 
     /// <summary>How far through the mode is, 0 to 1; hidden for modes without one.</summary>
@@ -153,7 +176,24 @@ public class StudyPage : ContentPage, IQueryAttributable
 
     public void SetStat(string text) => _stat.Text = text;
 
+    /// <summary>The height a mode's screen has without scrolling.</summary>
+    public double BodyHeight => Math.Max(0, _scroll.Height - 48);
+
     public void ScrollToTop() => _ = _scroll.ScrollToAsync(0, 0, false);
 
-    public Task ExitAsync() => Shell.Current.GoToAsync("..");
+    public async Task ExitAsync()
+    {
+        // A second tap while the page slides away would close the one under it too.
+        if (_leaving)
+            return;
+        _leaving = true;
+        try
+        {
+            await Shell.Current.GoToAsync("..");
+        }
+        finally
+        {
+            _leaving = false;
+        }
+    }
 }

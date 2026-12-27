@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -5,21 +6,74 @@ using System.Text.RegularExpressions;
 namespace StudyJit.Api.Files;
 
 /// <summary>
-/// Downloads a video with yt-dlp (installed in the Docker image, with ffmpeg to merge video and audio) into the user's
-/// folder, reporting progress as it goes.
+/// Downloads a YouTube video with yt-dlp (installed in the Docker image, with ffmpeg to merge video and audio), reporting
+/// progress as it goes. YouTube only: yt-dlp fetches any address it's given, and from here that includes the server's own
+/// network.
 /// </summary>
 public partial class YouTubeDownloader(FileStorage storage, ILogger<YouTubeDownloader> log)
 {
+    static readonly string[] Hosts = ["youtube.com", "youtu.be", "youtube-nocookie.com"];
+    /// <summary>Longest video, in seconds, and longest a download may take.</summary>
+    const int MaxDuration = 6 * 3600;
+    static readonly TimeSpan MaxTime = TimeSpan.FromMinutes(45);
+
+    /// <summary>Downloads at once over everyone, and who has one running.</summary>
+    readonly SemaphoreSlim _slots = new(4, 4);
+    readonly ConcurrentDictionary<string, bool> _busy = new();
+
+    /// <summary>The link as it's given to yt-dlp, or null when it isn't one to YouTube. One without https:// is fine.</summary>
+    internal static Uri? YouTubeLink(string url)
+    {
+        if (!url.Contains("://", StringComparison.Ordinal))
+            url = "https://" + url;
+        if (url.Length > 2000 || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return null;
+        var host = uri.IdnHost.TrimEnd('.').ToLowerInvariant();
+        return Hosts.Any(h => host == h || host.EndsWith("." + h, StringComparison.Ordinal))
+            ? new Uri($"https://{host}{uri.PathAndQuery}")
+            : null;
+    }
+
     /// <summary>
     /// Progress is 0–100 over the whole job: the video stream is the first half, audio up to 90, merging the rest.
-    /// Returns the downloaded file's path, or throws an <see cref="InvalidOperationException"/> with a message safe to show.
+    /// Returns the downloaded file's path (in <paramref name="folder"/>), or throws an <see cref="InvalidOperationException"/> with a message safe to show.
     /// </summary>
-    public async Task<string> DownloadAsync(string userId, string url, Func<double, Task> progress, CancellationToken ct)
+    public async Task<string> DownloadAsync(string userId, string url, string folder, Func<double, Task> progress, CancellationToken ct)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
-            throw new InvalidOperationException("That isn't a valid link.");
+        if (YouTubeLink(url) is not { } uri)
+            throw new InvalidOperationException("That isn't a YouTube link.");
+        if (!_busy.TryAdd(userId, true))
+            throw new InvalidOperationException("Another video is still downloading. Wait for it to finish first.");
+        try
+        {
+            if (!await _slots.WaitAsync(TimeSpan.FromSeconds(30), ct))
+                throw new InvalidOperationException("The server is busy with other downloads. Please try again in a few minutes.");
+            try
+            {
+                using var time = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                time.CancelAfter(MaxTime);
+                try
+                {
+                    return await RunAsync(uri, folder, progress, time.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new InvalidOperationException("That download took too long. Try a shorter video.");
+                }
+            }
+            finally
+            {
+                _slots.Release();
+            }
+        }
+        finally
+        {
+            _busy.TryRemove(userId, out _);
+        }
+    }
 
-        var folder = storage.UserFolder(userId);
+    async Task<string> RunAsync(Uri uri, string folder, Func<double, Task> progress, CancellationToken ct)
+    {
         var start = new ProcessStartInfo("yt-dlp")
         {
             RedirectStandardOutput = true,
@@ -28,8 +82,14 @@ public partial class YouTubeDownloader(FileStorage storage, ILogger<YouTubeDownl
         };
         foreach (var arg in new[]
         {
-            uri.ToString(),
-            "--output", Path.Combine(folder, "%(title)s.%(ext)s"),
+            uri.AbsoluteUri,
+            // Nothing from a settings file, and no other site, wherever the link leads.
+            "--ignore-config",
+            "--use-extractors", "youtube.*",
+            "--max-filesize", storage.MaxFileBytes.ToString(CultureInfo.InvariantCulture),
+            "--match-filters", $"!is_live & duration<={MaxDuration}",
+            "--socket-timeout", "30",
+            "--output", Path.Combine(folder, "%(title).150B.%(ext)s"),
             "--format", "bestvideo+bestaudio/best",
             "--merge-output-format", "mp4",
             "--remux-video", "mp4",
@@ -55,8 +115,22 @@ public partial class YouTubeDownloader(FileStorage storage, ILogger<YouTubeDownl
             throw new InvalidOperationException("Downloading isn't available on this server.");
         }
 
+        void Stop()
+        {
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // It just ended.
+            }
+        }
+
         using (process)
-        using (ct.Register(() => { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } }))
+        using (ct.Register(Stop))
+        try
         {
             string? finalPath = null;
             var errors = new List<string>();
@@ -108,10 +182,15 @@ public partial class YouTubeDownloader(FileStorage storage, ILogger<YouTubeDownl
 
             if (process.ExitCode != 0 || finalPath == null)
             {
-                log.LogWarning("yt-dlp failed ({Code}) for {Url}: {Errors}", process.ExitCode, url, string.Join(" | ", errors));
+                log.LogWarning("yt-dlp failed ({Code}) for {Url}: {Errors}", process.ExitCode, uri, string.Join(" | ", errors));
                 throw new InvalidOperationException("Download failed. Check the link and try again.");
             }
             return finalPath;
+        }
+        finally
+        {
+            // The browser went away: it doesn't carry on for nobody.
+            Stop();
         }
     }
 

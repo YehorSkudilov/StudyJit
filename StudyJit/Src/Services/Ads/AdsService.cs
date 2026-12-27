@@ -29,6 +29,17 @@ public interface IAdPlatform
     Task<bool> ShowRewardedAsync(string unit, string token);
 }
 
+/// <summary>How a rewarded ad went.</summary>
+public enum AdOutcome
+{
+    /// <summary>No ad could be shown, or it was closed before the end.</summary>
+    None,
+    /// <summary>Watched to the end; the generations it earns haven't reached the account yet, but they will.</summary>
+    OnItsWay,
+    /// <summary>The generations are there to be used (the next AI request takes one).</summary>
+    Granted,
+}
+
 /// <summary>iPhone, iPad, Windows, the Mac: no ads (yet, on iPhone: see Platforms/Android/AndroidAds.cs).</summary>
 public sealed class NoAdPlatform : IAdPlatform
 {
@@ -141,32 +152,30 @@ public partial class AdsService(ApiClient api, IAdPlatform platform, ProService 
     public int Reward => platform.IsSupported && _status is { Show: true, RewardedLeftToday: > 0 } s && s.RewardedUnit.Length > 0 ? s.RewardGenerations : 0;
 
     /// <summary>
-    /// Shows a rewarded ad and waits until the API has granted it (AdMob tells the API, usually within seconds). True when
-    /// the generations are there to be used (the next AI request takes one); false when no ad could be shown or it wasn't
-    /// finished.
+    /// Shows a rewarded ad and waits a little for the API to grant it (AdMob tells the API, usually within seconds).
     /// </summary>
-    public async Task<bool> EarnAsync()
+    public async Task<AdOutcome> EarnAsync()
     {
         await RefreshAsync();
         if (_status is not { } status || Reward == 0)
-            return false;
+            return AdOutcome.None;
         if (!_started)
             await StartAsync();
         if (!_canRequest)
-            return false;
+            return AdOutcome.None;
         var before = Credits;
         if (await api.StartAdRewardAsync() is not { } token)
-            return false;
+            return AdOutcome.None;
         if (!await platform.ShowRewardedAsync(status.RewardedUnit, token.Token))
-            return false;
+            return AdOutcome.None;
         // AdMob calls the API on its own; asked a few times until it shows up.
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 5; i++)
         {
             await Task.Delay(i == 0 ? 1000 : 1500);
             await RefreshAsync();
             if (Credits > before)
-                return true;
+                return AdOutcome.Granted;
         }
-        return false;
+        return AdOutcome.OnItsWay;
     }
 }

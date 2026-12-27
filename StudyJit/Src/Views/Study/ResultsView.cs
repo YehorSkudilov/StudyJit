@@ -26,6 +26,9 @@ public class ResultsView : ContentView
                 },
             },
         };
+        // The ring keeps its size, so its text does too, whatever the phone's text size (the words under it follow that).
+        foreach (var label in ((VerticalStackLayout)ring.Content).Children.OfType<Label>())
+            label.FontAutoScalingEnabled = false;
         ring.Scale = 0.6;
         _ = ring.ScaleToAsync(1, 500, Easing.SpringOut);
 

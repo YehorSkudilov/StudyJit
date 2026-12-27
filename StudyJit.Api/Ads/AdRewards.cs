@@ -99,9 +99,16 @@ public class AdRewards(ApiDbContext db, ServerSettings settings, IServiceProvide
         return new AdRewardResponse { Token = reward.Id.ToString("N"), Uses = uses };
     }
 
+    /// <summary>Whether <paramref name="adUnit"/> (as AdMob's callback gives it: the id after the slash) is one of our rewarded ads.</summary>
+    public async Task<bool> IsOurUnitAsync(string adUnit, CancellationToken ct) => IsRewardedUnit(await settings.AdsAsync(ct), adUnit);
+
+    internal static bool IsRewardedUnit(AdSettings settings, string adUnit) =>
+        adUnit.Length > 0 && new[] { "android", "ios" }.Any(p => settings.Unit(p, "rewarded")?.Split('/')[^1] == adUnit);
+
     /// <summary>
     /// AdMob's servers say the ad with <paramref name="token"/> was watched. False when the token isn't one of ours,
-    /// is too old, or was granted already (the same callback twice, or another with the same token).
+    /// is too old, or was granted already (the same callback twice, or another with the same token), or the user has had
+    /// today's rewards (any number of tokens can be asked for before the first is watched).
     /// </summary>
     public async Task<bool> GrantAsync(string token, string transactionId, CancellationToken ct)
     {
@@ -110,11 +117,19 @@ public class AdRewards(ApiDbContext db, ServerSettings settings, IServiceProvide
         if (await db.AdRewards.AnyAsync(r => r.TransactionId == transactionId, ct))
             return false;
         var now = time.GetUtcNow();
+        var userId = await db.AdRewards.Where(r => r.Id == id).Select(r => r.UserId).FirstOrDefaultAsync(ct);
+        if (userId == null)
+            return false;
         try
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await ProAccess.LockUserAsync(db, userId, ct);
+            if (await WatchedTodayAsync(userId, ct) >= (await settings.AdsAsync(ct)).RewardedPerDay)
+                return false;
             var granted = await db.AdRewards
                 .Where(r => r.Id == id && r.GrantedAt == null && r.CreatedAt > now.AddHours(-2))
                 .ExecuteUpdateAsync(u => u.SetProperty(r => r.GrantedAt, now).SetProperty(r => r.TransactionId, transactionId), ct);
+            await transaction.CommitAsync(ct);
             return granted == 1;
         }
         catch (Npgsql.PostgresException e) when (e.SqlState == Npgsql.PostgresErrorCodes.UniqueViolation)
@@ -159,15 +174,15 @@ public class AdMobVerifier(HttpClient http, TimeProvider time, ILogger<AdMobVeri
     static Dictionary<string, byte[]> _keys = [];
     static DateTimeOffset _fetchedAt;
 
-    /// <summary>True when <paramref name="query"/> (the raw query string, without "?") is signed by AdMob.</summary>
-    public async Task<bool> VerifyAsync(string query, CancellationToken ct)
+    /// <summary>What AdMob signed in <paramref name="query"/> (the raw query string, without "?"), by name; null when it isn't signed by AdMob.</summary>
+    public async Task<IReadOnlyDictionary<string, string>?> VerifyAsync(string query, CancellationToken ct)
     {
         var at = query.IndexOf("&signature=", StringComparison.Ordinal);
         if (at < 0)
         {
             if (query != "")
                 log.LogWarning("AdMob reward callback without a signature: {Query}", query);
-            return false;
+            return null;
         }
         // AdMob signs the decoded query ("reward_item=AI uses"), not the URL-encoded one it sends ("AI%20uses").
         var signed = Uri.UnescapeDataString(query[..at]);
@@ -175,13 +190,13 @@ public class AdMobVerifier(HttpClient http, TimeProvider time, ILogger<AdMobVeri
         var signature = rest.TryGetValue("signature", out var sig) ? sig.ToString() : "";
         var keyId = rest.TryGetValue("key_id", out var k) ? k.ToString() : "";
         if (signature == "" || keyId == "")
-            return false;
+            return null;
 
         var key = await KeyAsync(keyId, ct);
         if (key == null)
         {
             log.LogWarning("AdMob reward callback signed with unknown key {KeyId}", keyId);
-            return false;
+            return null;
         }
         try
         {
@@ -189,15 +204,28 @@ public class AdMobVerifier(HttpClient http, TimeProvider time, ILogger<AdMobVeri
             ecdsa.ImportSubjectPublicKeyInfo(key, out _);
             if (ecdsa.VerifyData(Encoding.UTF8.GetBytes(signed), Base64Url(signature), HashAlgorithmName.SHA256,
                     DSASignatureFormat.Rfc3279DerSequence))
-                return true;
+                return Signed(signed);
             log.LogWarning("AdMob reward callback signature doesn't match (key {KeyId}): {Query}", keyId, query);
-            return false;
+            return null;
         }
         catch (Exception e) when (e is CryptographicException or FormatException)
         {
             log.LogWarning(e, "AdMob reward callback signature unreadable (key {KeyId}): {Query}", keyId, query);
-            return false;
+            return null;
         }
+    }
+
+    /// <summary>
+    /// The signed text's values. The first of each name: they come in alphabetical order, so a custom_data (which the phone
+    /// sets) with an "&amp;transaction_id=" in it comes after ad_unit, and can only spoil its own reward.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> Signed(string signed)
+    {
+        var values = new Dictionary<string, string>();
+        foreach (var part in signed.Split('&'))
+            if (part.Split('=', 2) is [var name, var value])
+                values.TryAdd(name, value);
+        return values;
     }
 
     async Task<byte[]?> KeyAsync(string keyId, CancellationToken ct)

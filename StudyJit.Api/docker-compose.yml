@@ -17,6 +17,10 @@ services:
       additional_contexts:
         appskeleton: ../../AppSkeleton
     restart: unless-stopped
+    # Uploaded documents are read in here: one that needs too much memory fails in this container, not on the server.
+    mem_limit: ${API_MEMORY_LIMIT:-3g}
+    security_opt:
+      - no-new-privileges:true
     # Plain HTTP on every interface; the reverse proxy terminates TLS in front of it.
     ports:
       - "${API_PORT:?API_PORT is not set}:8080"

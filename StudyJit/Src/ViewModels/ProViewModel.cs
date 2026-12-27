@@ -91,7 +91,7 @@ public partial class ProViewModel(ProService pro, DialogService dialogs, AdsServ
 
     IStoreBilling Store => pro.Store;
 
-    public override async Task OnAppearingAsync()
+    protected override async Task OnAppearingAsync()
     {
         Show();
         await Task.WhenAll(LoadStatusAsync(), LoadOffersAsync());
@@ -133,7 +133,9 @@ public partial class ProViewModel(ProService pro, DialogService dialogs, AdsServ
             return;
         try
         {
-            if (await Store.GetUnclaimedAsync() is { Token: { } token })
+            if (pro.Unchecked is { } kept)
+                await pro.VerifyAsync(kept);
+            if (!pro.HasOwnPro && await Store.GetUnclaimedAsync() is { Token: { } token })
                 await pro.VerifyAsync(token);
         }
         catch (ApiException)

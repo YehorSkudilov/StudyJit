@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
@@ -33,6 +33,9 @@ import RegenerateModal from "@/components/RegenerateModal";
 import AlertPopup from "@/components/AlertPopup";
 import Modal from "@/components/ui/Modal";
 import EmptyState from "@/components/ui/EmptyState";
+import LoadError, { loadMessage } from "@/components/ui/LoadError";
+import { usePageTitle, usePoll } from "@/lib/hooks";
+import { keep, lastShown } from "@/lib/kept";
 import {
   applyFolders,
   colorOf,
@@ -51,6 +54,7 @@ import {
   listFolders,
   moveFiles,
   organizeFiles,
+  quizHref,
   renameFolder,
   updateCourse,
   uploadFile,
@@ -66,6 +70,15 @@ import {
 /** Sorts "Week 2" before "Week 10". */
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
 
+interface CourseData {
+  course: Course;
+  quizzes: QuizSummary[];
+  files: CourseFile[];
+  folders: CourseFolder[];
+}
+
+const isGenerating = (q: QuizSummary) => q.generation_status === "queued" || q.generation_status === "pending";
+
 /** /courses/{id}/{section}: one course. The navbar shows its sections (Study sets, Exams, Files) as tabs. */
 export default function CoursePage() {
   const params = useParams<{ courseId: string; section?: string[] }>();
@@ -73,63 +86,83 @@ export default function CoursePage() {
   const section = (params.section?.[0] ?? "") as CourseSection;
   const router = useRouter();
 
-  const [course, setCourse] = useState<Course | null>(null);
-  const [quizzes, setQuizzes] = useState<QuizSummary[] | null>(null);
-  const [files, setFiles] = useState<CourseFile[] | null>(null);
-  const [folders, setFolders] = useState<CourseFolder[] | null>(null);
+  // Each section is a page of its own to the router: it opens with what the last one showed.
+  const [data, setData] = useState<CourseData | null>(() => lastShown<CourseData>(`course:${id}`) ?? null);
   const [error, setError] = useState("");
   const [editOpen, setEditOpen] = useState(false);
+  const course = data?.course;
+  usePageTitle(course && `${course.code || course.name}${section ? ` · ${section === "exams" ? "Exams" : "Files"}` : ""}`);
+
+  // Only the newest load's answer is shown.
+  const loads = useRef(0);
+  const show = useCallback(
+    (next: CourseData) => {
+      setData(next);
+      setError("");
+      keep(`course:${id}`, next);
+    },
+    [id]
+  );
 
   const load = useCallback(async () => {
+    const mine = ++loads.current;
     try {
-      const [c, q, f, d] = await Promise.all([getCourse(id), courseQuizzes(id), courseFiles(id), listFolders(id)]);
-      setCourse(c);
-      setQuizzes(q);
-      setFiles(f);
-      setFolders([...d].sort(byName));
+      const [course, quizzes, files, folders] = await Promise.all([getCourse(id), courseQuizzes(id), courseFiles(id), listFolders(id)]);
+      if (mine === loads.current) show({ course, quizzes, files, folders: [...folders].sort(byName) });
     } catch (e) {
-      setError((e as Error).message);
+      if (mine === loads.current) setError(loadMessage(e));
     }
-  }, [id]);
+  }, [id, show]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  // Sets regenerate on their own when files change: keep their status fresh while any are working.
-  const generating = (quizzes ?? []).some((q) => q.generation_status === "queued" || q.generation_status === "pending");
-  useEffect(() => {
-    if (!generating) return;
-    const timer = setInterval(load, 4000);
-    return () => clearInterval(timer);
-  }, [generating, load]);
+  // Sets regenerate on their own when files change: keep their status fresh while any are working, and load the rest
+  // again once one is done.
+  const generating = (data?.quizzes ?? []).some(isGenerating);
+  usePoll(generating, 4, async () => {
+    if (!data) return;
+    const mine = loads.current;
+    const quizzes = await courseQuizzes(id);
+    if (mine !== loads.current) return;
+    const working = new Set(quizzes.filter(isGenerating).map((q) => q.id));
+    if (data.quizzes.some((q) => isGenerating(q) && !working.has(q.id))) await load();
+    else show({ ...data, quizzes });
+  });
 
   const openQuiz = (q: QuizSummary) => {
     sessionStorage.setItem("selectedQuizId", String(q.id));
     sessionStorage.setItem("currentCourseId", String(id));
     sessionStorage.setItem("currentCourseSection", q.kind === "exam" ? "exams" : "");
-    router.push(`/quizDetails/${encodeURIComponent(q.name)}`);
   };
 
-  if (error)
+  const sets = useMemo(() => (data?.quizzes ?? []).filter((q) => q.kind !== "exam"), [data?.quizzes]);
+  const exams = useMemo(() => (data?.quizzes ?? []).filter((q) => q.kind === "exam"), [data?.quizzes]);
+
+  if (error && !course)
     return (
-      <div className="page flex flex-col items-center justify-center gap-4">
-        <p className="text-xl font-bold">{error}</p>
-        <button className="btn-primary" onClick={() => router.push("/courses")}>
+      <div className="page mx-auto max-w-xl px-4 py-16 flex flex-col gap-4">
+        <LoadError message={error} onRetry={load} />
+        <button className="btn-ghost" onClick={() => router.push("/courses")}>
           Back to courses
         </button>
       </div>
     );
 
-  if (!course)
+  if (!data || !course)
     return (
-      <div className="page mx-auto max-w-7xl px-4 sm:px-6 py-8">
+      <div className="page mx-auto max-w-7xl px-4 sm:px-6 py-8" aria-busy="true">
         <div className="skeleton h-28 rounded-3xl" />
+        <div className="skeleton mt-8 h-8 w-40 rounded-lg" />
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="skeleton h-44 rounded-2xl" />
+          ))}
+        </div>
       </div>
     );
-
-  const sets = (quizzes ?? []).filter((q) => q.kind !== "exam");
-  const exams = (quizzes ?? []).filter((q) => q.kind === "exam");
+  const { files, folders } = data;
 
   return (
     <div className="page">
@@ -144,7 +177,7 @@ export default function CoursePage() {
           <div className="absolute right-24 -bottom-20 h-48 w-48 rounded-full bg-white/10" />
           <div className="relative flex items-center gap-4">
             <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 mb-1.5">
+              <div className="flex flex-wrap items-center gap-2 mb-1.5">
                 {course.code && <span className="chip bg-white/20 backdrop-blur text-white">{course.code}</span>}
                 {course.term && <span className="chip bg-white/20 backdrop-blur text-white">{course.term}</span>}
                 {generating && (
@@ -155,7 +188,7 @@ export default function CoursePage() {
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight truncate">{course.name}</h1>
             </div>
-            <button onClick={() => setEditOpen(true)} className="w-11 h-11 rounded-xl bg-white/20 backdrop-blur flex items-center justify-center hover:bg-white/30 transition" title="Edit course">
+            <button onClick={() => setEditOpen(true)} className="w-11 h-11 rounded-xl bg-white/20 backdrop-blur flex items-center justify-center hover:bg-white/30 transition" title="Edit course" aria-label="Edit course">
               <Pencil className="w-4 h-4" />
             </button>
           </div>
@@ -163,14 +196,14 @@ export default function CoursePage() {
 
         <AnimatePresence mode="wait">
           <motion.div key={section} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={{ duration: 0.2 }} className="mt-8">
-            {section === "" && <SetsSection course={course} sets={sets} folders={folders ?? []} files={files ?? []} onOpen={openQuiz} onRegenerated={load} />}
+            {section === "" && <SetsSection course={course} sets={sets} folders={folders} files={files} onOpen={openQuiz} onRegenerated={load} />}
             {section === "exams" && <ExamsSection course={course} sets={sets} exams={exams} onOpen={openQuiz} onCreated={load} />}
-            {section === "files" && <FilesSection course={course} files={files ?? []} folders={folders ?? []} sets={sets} reload={load} />}
+            {section === "files" && <FilesSection course={course} files={files} folders={folders} sets={sets} reload={load} />}
           </motion.div>
         </AnimatePresence>
       </div>
 
-      <EditCourseModal isOpen={editOpen} course={course} onClose={() => setEditOpen(false)} onSaved={setCourse} onDeleted={() => router.push("/courses")} />
+      <EditCourseModal isOpen={editOpen} course={course} onClose={() => setEditOpen(false)} onSaved={(saved) => show({ ...data, course: saved })} onDeleted={() => router.push("/courses")} />
     </div>
   );
 }
@@ -309,10 +342,11 @@ function SetsSection({
                 lastScore={q.last_score}
                 status={q.generation_status}
                 progress={q.progress}
-                questionCount={q.questions.length}
+                questionCount={q.question_count}
                 selected={selecting && picked.has(q.id)}
-                onClick={() => (selecting ? toggle(q.id) : onOpen(q))}
-                onDoubleClick={() => {}}
+                href={quizHref(q)}
+                onOpen={() => onOpen(q)}
+                onToggle={selecting ? () => toggle(q.id) : undefined}
               />
             </motion.div>
           ))}
@@ -370,17 +404,16 @@ function ExamsSection({
       ) : (
         <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
           {exams.map((q, i) => (
-            <motion.div key={q.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
+            <motion.div key={q.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i, 12) * 0.04 }}>
               <QuizCard
                 quizName={q.name}
                 description={q.description}
                 lastScore={q.last_score}
                 status={q.generation_status}
                 progress={q.progress}
-                questionCount={q.questions.length}
-                selected={false}
-                onClick={() => onOpen(q)}
-                onDoubleClick={() => {}}
+                questionCount={q.question_count}
+                href={quizHref(q)}
+                onOpen={() => onOpen(q)}
               />
             </motion.div>
           ))}
@@ -424,7 +457,9 @@ function NewExamModal({
       setPicked(new Set(sets.map((s) => s.id)));
       setError("");
     }
-  }, [isOpen, sets]);
+    // Only as it opens: the sets are loaded again while any are generating, and the picks are the user's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const toggle = (id: number) =>
     setPicked((p) => {
@@ -451,14 +486,17 @@ function NewExamModal({
     <Modal isOpen={isOpen} onClose={onClose} locked={busy} title="New exam" icon={<ClipboardCheck className="w-5 h-5" />} width="max-w-xl">
       <div className="flex flex-col gap-5">
         <div>
-          <label className="label">Name</label>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+          <label className="label" htmlFor="exam-name">
+            Name
+          </label>
+          <input id="exam-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
           <div className="mt-2 flex flex-wrap gap-2">
             {["Midterm", "Final", "Quiz 1", "Unit test"].map((n) => (
               <button
                 key={n}
                 onClick={() => setName(n)}
-                className={`chip transition ${name === n ? "bg-brand text-white" : "bg-surface-2 text-muted hover:text-foreground"}`}
+                aria-pressed={name === n}
+                className={`chip transition ${name === n ? "bg-btn text-white" : "bg-surface-2 text-muted hover:text-foreground"}`}
               >
                 {n}
               </button>
@@ -468,7 +506,7 @@ function NewExamModal({
 
         <div>
           <div className="flex items-center justify-between mb-2">
-            <label className="label mb-0">Covers</label>
+            <span className="label mb-0">Covers</span>
             <button
               className="text-sm font-semibold text-brand hover:underline"
               onClick={() => setPicked(picked.size === sets.length ? new Set() : new Set(sets.map((s) => s.id)))}
@@ -482,6 +520,8 @@ function NewExamModal({
               return (
                 <li key={s.id}>
                   <button
+                    role="checkbox"
+                    aria-checked={on}
                     onClick={() => toggle(s.id)}
                     className={`w-full flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition ${on ? "border-brand bg-brand-soft" : "border-stroke hover:bg-surface-2"}`}
                   >
@@ -498,11 +538,13 @@ function NewExamModal({
         </div>
 
         <div>
-          <label className="label">Focus (optional)</label>
-          <input className="input" placeholder="e.g. Harder questions, include calculations" value={focus} onChange={(e) => setFocus(e.target.value)} />
+          <label className="label" htmlFor="exam-focus">
+            Focus (optional)
+          </label>
+          <input id="exam-focus" className="input" placeholder="e.g. Harder questions, include calculations" value={focus} onChange={(e) => setFocus(e.target.value)} />
         </div>
 
-        {error && <p className="text-sm text-red-500">{error}</p>}
+        {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
         <button onClick={create} className="btn-primary py-3" disabled={busy || !name.trim() || picked.size === 0}>
           {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Wand2 className="w-5 h-5" />}
           Create exam from {picked.size} study set{picked.size === 1 ? "" : "s"}
@@ -615,9 +657,9 @@ function FilesSection({
           onAction={() => setUploading(true)}
         />
       ) : (
-        <div className="grid md:grid-cols-[16rem_1fr] gap-6 items-start">
+        <div className="grid grid-cols-[minmax(0,1fr)] md:grid-cols-[16rem_minmax(0,1fr)] gap-6 items-start">
           {/* Folders */}
-          <nav className="card p-2 flex flex-col gap-0.5 md:sticky md:top-24">
+          <nav aria-label="Folders" className="card p-2 flex flex-col gap-0.5 max-md:max-h-72 md:max-h-[calc(100dvh-8rem)] overflow-y-auto md:sticky md:top-24">
             <FolderButton icon={<FolderOpen className="w-4 h-4" />} name="All files" count={files.length} active={view === ALL} onClick={() => setView(ALL)} />
             {folders.map((f) => {
               const set = setFor(f.id);
@@ -639,7 +681,7 @@ function FilesSection({
           </nav>
 
           {/* Files */}
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-4 min-w-0">
             {current && (
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-lg font-bold flex-1 min-w-0 truncate">{current.name}</h3>
@@ -681,7 +723,7 @@ function FilesSection({
             ) : (
               <div className="card divide-y divide-stroke">
                 {/* Selection toolbar: select all, then act on the picked files (or download the whole view). */}
-                <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 bg-surface-2/40 rounded-t-2xl">
+                <div className="flex flex-wrap items-center gap-2 px-4 sm:px-5 py-2.5 bg-surface-2/40 rounded-t-2xl">
                   <Checkbox checked={allPicked} partial={picked.length > 0 && !allPicked} onClick={toggleAll} label={allPicked ? "Deselect all" : "Select all"} />
                   <button onClick={toggleAll} className="text-sm font-semibold mr-auto">
                     {picked.length > 0 ? `${picked.length} of ${shown.length} selected` : `Select all (${shown.length})`}
@@ -716,7 +758,7 @@ function FilesSection({
                       >
                         <Trash2 className="w-4 h-4" /> Delete
                       </button>
-                      <button className="icon-btn" title="Clear selection" onClick={() => setSelected(new Set())}>
+                      <button className="icon-btn" title="Clear selection" aria-label="Clear selection" onClick={() => setSelected(new Set())}>
                         <X className="w-4 h-4" />
                       </button>
                     </>
@@ -837,16 +879,17 @@ function FolderButton({
   return (
     <button
       onClick={onClick}
-      className={`relative flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold text-left transition ${
+      aria-current={active || undefined}
+      className={`relative flex flex-shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-semibold text-left transition ${
         active ? "text-brand" : muted ? "text-muted hover:bg-surface-2" : "hover:bg-surface-2"
       }`}
     >
       {active && <motion.span layoutId="folder-active" className="absolute inset-0 rounded-xl bg-brand-soft" transition={{ type: "spring", stiffness: 400, damping: 34 }} />}
       <span className="relative">{icon}</span>
       <span className="relative flex-1 truncate">{name}</span>
-      {status === "working" && <Loader2 className="relative w-3.5 h-3.5 animate-spin text-amber-500" />}
-      {status === "ready" && <BookOpen className="relative w-3.5 h-3.5 text-emerald-500" />}
-      {status === "failed" && <span className="relative w-2 h-2 rounded-full bg-red-500" />}
+      {status === "working" && <Loader2 aria-label="Generating" className="relative w-3.5 h-3.5 animate-spin text-amber-500" />}
+      {status === "ready" && <BookOpen aria-label="Study set ready" className="relative w-3.5 h-3.5 text-emerald-500" />}
+      {status === "failed" && <span role="img" aria-label="Generating failed" className="relative w-2 h-2 rounded-full bg-red-500" />}
       <span className="relative text-xs text-muted tabular-nums">{count}</span>
     </button>
   );
@@ -888,7 +931,7 @@ function MoveMenu({
   };
   return (
     <div className="relative">
-      <button className="btn-ghost px-3 py-1.5 text-sm" onClick={() => setOpen(!open)} disabled={folders.length === 0 && !canUnfile}>
+      <button className="btn-ghost px-3 py-1.5 text-sm" aria-expanded={open} onClick={() => setOpen(!open)} disabled={folders.length === 0 && !canUnfile}>
         <Folder className="w-4 h-4" /> Move to
       </button>
       <AnimatePresence>
@@ -900,7 +943,7 @@ function MoveMenu({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95 }}
               style={{ transformOrigin: "top right" }}
-              className="absolute right-0 top-10 z-20 w-56 card p-1.5 max-h-72 overflow-y-auto"
+              className="absolute left-0 sm:left-auto sm:right-0 top-10 z-20 w-56 card p-1.5 max-h-72 overflow-y-auto"
             >
               {folders.slice().sort(byName).map((f) => (
                 <button
@@ -954,7 +997,7 @@ function FileRow({
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, height: 0 }}
       transition={{ delay: Math.min(index, 15) * 0.02 }}
-      className={`group relative flex items-center gap-4 px-5 py-3 transition last:rounded-b-2xl ${selected ? "bg-brand-soft" : "hover:bg-surface-2/60"}`}
+      className={`group relative flex items-center gap-3 sm:gap-4 px-4 sm:px-5 py-3 transition last:rounded-b-2xl ${selected ? "bg-brand-soft" : "hover:bg-surface-2/60"}`}
     >
       <Checkbox checked={selected} onClick={onToggle} label={selected ? `Deselect ${file.name}` : `Select ${file.name}`} />
       <span className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center text-[10px] font-extrabold flex-shrink-0">
@@ -967,7 +1010,7 @@ function FileRow({
           {showFolder && (folder ? ` · ${folder.name}` : " · not in a folder")}
         </p>
       </div>
-      <button onClick={() => setMenu(!menu)} className="icon-btn" title="Download, move or delete">
+      <button onClick={() => setMenu(!menu)} className="icon-btn flex-shrink-0" title="Download, move or delete" aria-label={`Download, move or delete ${file.name}`} aria-expanded={menu}>
         <MoreHorizontal className="w-4 h-4" />
       </button>
       <AnimatePresence>
@@ -1055,12 +1098,19 @@ function OrganizeModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    let live = true;
     setPlan(null);
     setError("");
     setBusy("thinking");
     organizeFiles(course.id)
-      .then(setPlan, (e) => setError((e as Error).message))
-      .finally(() => setBusy(null));
+      .then(
+        (p) => live && setPlan(p),
+        (e) => live && setError((e as Error).message)
+      )
+      .finally(() => live && setBusy(null));
+    return () => {
+      live = false;
+    };
   }, [isOpen, course.id]);
 
   const apply = async () => {
@@ -1094,11 +1144,12 @@ function OrganizeModal({
                 <div className="flex items-center gap-2">
                   <Folder className="w-4 h-4 text-amber-500 flex-shrink-0" />
                   <input
+                    aria-label="Folder name"
                     className="input py-1.5 px-2.5 text-sm font-semibold"
                     value={folder.name}
                     onChange={(e) => setPlan(plan.map((p, j) => (j === i ? { ...p, name: e.target.value } : p)))}
                   />
-                  <button onClick={() => setPlan(plan.filter((_, j) => j !== i))} className="icon-btn w-8 h-8 hover:text-red-500" title="Don't make this folder">
+                  <button onClick={() => setPlan(plan.filter((_, j) => j !== i))} className="icon-btn w-8 h-8 hover:text-red-500" title="Don't make this folder" aria-label={`Don't make ${folder.name}`}>
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
@@ -1112,14 +1163,14 @@ function OrganizeModal({
               </motion.div>
             ))}
           </div>
-          {error && <p className="text-sm text-red-500">{error}</p>}
+          {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
           <button onClick={apply} className="btn-primary py-3" disabled={!!busy || plan.length === 0}>
             {busy === "applying" ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
             Make {plan.length} folder{plan.length === 1 ? "" : "s"}
           </button>
         </div>
       ) : (
-        <p className="text-sm text-red-500 py-4">{error || "Something went wrong."}</p>
+        <p role="alert" className="text-sm text-red-500 py-4">{error || "Something went wrong."}</p>
       )}
     </Modal>
   );
@@ -1158,7 +1209,9 @@ function NameModal({
         className="flex flex-col gap-4"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (busy) return;
           setBusy(true);
+          setError("");
           try {
             await onSubmit(name.trim());
             onClose();
@@ -1169,8 +1222,8 @@ function NameModal({
           }
         }}
       >
-        <input className="input" placeholder={placeholder} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-        {error && <p className="text-sm text-red-500">{error}</p>}
+        <input className="input" aria-label="Folder name" placeholder={placeholder} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
         <button type="submit" className="btn-primary" disabled={busy || !name.trim()}>
           {busy && <Loader2 className="w-4 h-4 animate-spin" />} {action}
         </button>
@@ -1212,12 +1265,17 @@ function EditCourseModal({
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (isOpen) setDraft({ code: course.code, name: course.name, term: course.term, color: course.color });
-  }, [isOpen, course]);
+    if (!isOpen) return;
+    setDraft({ code: course.code, name: course.name, term: course.term, color: course.color });
+    setError("");
+    // Only as it opens: the course is loaded again while sets are generating, and what's typed is the user's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
+    setError("");
     try {
       onSaved(await updateCourse(course.id, draft));
       onClose();
@@ -1231,23 +1289,29 @@ function EditCourseModal({
   return (
     <Modal isOpen={isOpen} onClose={onClose} locked={busy} title="Edit course" icon={<Pencil className="w-5 h-5" />}>
       <form onSubmit={save} className="flex flex-col gap-4">
-        <div className="grid grid-cols-[8rem_1fr] gap-3">
+        <div className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3">
           <div>
-            <label className="label">Code</label>
-            <input className="input" value={draft.code} onChange={(e) => setDraft({ ...draft, code: e.target.value })} />
+            <label className="label" htmlFor="edit-code">
+              Code
+            </label>
+            <input id="edit-code" className="input" value={draft.code} onChange={(e) => setDraft({ ...draft, code: e.target.value })} />
           </div>
           <div>
-            <label className="label">Name</label>
-            <input className="input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+            <label className="label" htmlFor="edit-name">
+              Name
+            </label>
+            <input id="edit-name" className="input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           </div>
         </div>
         <div>
-          <label className="label">Term</label>
-          <input className="input" value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
+          <label className="label" htmlFor="edit-term">
+            Term
+          </label>
+          <input id="edit-term" className="input" value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
         </div>
         <div>
-          <label className="label">Colour</label>
-          <div className="flex gap-2">
+          <span className="label">Colour</span>
+          <div className="flex flex-wrap gap-2">
             {Object.entries(courseColors).map(([key, c]) => (
               <button
                 type="button"
@@ -1257,15 +1321,16 @@ function EditCourseModal({
                   draft.color === key ? "ring-2 ring-offset-2 ring-offset-surface ring-brand scale-110" : "hover:scale-110"
                 }`}
                 aria-label={key}
+                aria-pressed={draft.color === key}
               />
             ))}
           </div>
         </div>
-        {error && <p className="text-sm text-red-500">{error}</p>}
+        {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
         <button type="submit" className="btn-primary" disabled={busy || !draft.name.trim()}>
           {busy && <Loader2 className="w-4 h-4 animate-spin" />} Save
         </button>
-        <button type="button" onClick={() => setConfirmDelete(true)} className="btn-ghost text-red-500 hover:text-red-500 hover:bg-red-500/10">
+        <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} className="btn-ghost text-red-500 hover:text-red-500 hover:bg-red-500/10">
           <Trash2 className="w-4 h-4" /> Delete course
         </button>
       </form>
@@ -1280,8 +1345,15 @@ function EditCourseModal({
               color: "red",
               onClick: async () => {
                 setConfirmDelete(false);
-                await deleteCourse(course.id);
-                onDeleted();
+                setBusy(true);
+                setError("");
+                try {
+                  await deleteCourse(course.id);
+                  onDeleted();
+                } catch (e) {
+                  setError((e as Error).message);
+                  setBusy(false);
+                }
               },
             },
           ]}

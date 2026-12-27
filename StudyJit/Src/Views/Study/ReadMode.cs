@@ -21,9 +21,12 @@ public class ReadMode(bool guide) : ModeView
         // Links open in the browser, not in place of the page.
         web.Navigating += (_, e) =>
         {
-            if (e.Url.StartsWith("http"))
-            {
+            // Any other kind of link (javascript:, another app's) does nothing. The page itself loads as about: or data:.
+            if (!e.Url.StartsWith("about:", StringComparison.OrdinalIgnoreCase) && !e.Url.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                && !e.Url.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
                 e.Cancel = true;
+            if (e.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || e.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
                 _ = Browser.Default.OpenAsync(e.Url, BrowserLaunchMode.SystemPreferred);
             }
         };

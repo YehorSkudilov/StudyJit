@@ -11,6 +11,9 @@
   --brand: #1d6fd8;
   --brand-2: #22c3d6;
   --brand-soft: #e3effd;
+  /* Behind white text, in light and dark: the brand's gradient, dark enough to read on. */
+  --btn: #1d6fd8;
+  --btn-2: #0c7a8f;
 }
 
 /* Dark follows the system unless a theme is picked in Settings (data-theme on <html>, see lib/theme.ts). */
@@ -84,6 +87,8 @@
   --color-brand: var(--brand);
   --color-brand-2: var(--brand-2);
   --color-brand-soft: var(--brand-soft);
+  --color-btn: var(--btn);
+  --color-btn-2: var(--btn-2);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
@@ -114,7 +119,7 @@ body {
   }
 
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-semibold transition duration-150 active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none select-none text-white bg-gradient-to-r from-brand to-brand-2 shadow-[0_8px_20px_-8px_rgba(29,111,216,0.6)] hover:brightness-110 hover:shadow-[0_10px_24px_-8px_rgba(29,111,216,0.75)];
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-semibold transition duration-150 active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none select-none text-white bg-gradient-to-r from-btn to-btn-2 shadow-[0_8px_20px_-8px_rgba(29,111,216,0.6)] hover:brightness-110 hover:shadow-[0_10px_24px_-8px_rgba(29,111,216,0.75)];
   }
 
   .btn-secondary {
@@ -126,7 +131,7 @@ body {
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-semibold transition duration-150 active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none select-none text-white bg-red-500 hover:bg-red-600;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 font-semibold transition duration-150 active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none select-none text-white bg-red-600 hover:bg-red-700;
   }
 
   .icon-btn {
@@ -203,12 +208,41 @@ body {
   }
 }
 
-.animate-float {
-  animation: float 5s ease-in-out infinite;
+/* The landing page's entrance: in CSS, so the text doesn't wait for JavaScript. */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
 }
 
-.animate-drift {
-  animation: drift 18s ease-in-out infinite;
+/* A bar that slides along while there's no percentage to show. */
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+/* In a layer, so a delay set on the element wins over the one here. */
+@layer components {
+  .animate-rise {
+    animation: rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  .animate-slide {
+    animation: slide 1.4s ease-in-out infinite;
+  }
+
+  .animate-float {
+    animation: float 5s ease-in-out infinite;
+  }
+
+  .animate-drift {
+    animation: drift 18s ease-in-out infinite;
+  }
 }
 
 .animate-shake {

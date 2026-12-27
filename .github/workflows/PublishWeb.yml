@@ -5,6 +5,9 @@ on:
   # Lets Publish.yml call this as a reusable workflow - see that file's deploy-web job.
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
 
 # ==================================================
@@ -18,7 +21,8 @@ jobs:
 
     steps:
       - name: Deploy over SSH
-        uses: appleboy/ssh-action@v1.2.2
+        # Pinned to a commit: it's given the server's SSH key, and a tag can be moved to other code.
+        uses: appleboy/ssh-action@2ead5e36573f08b82fbfce1504f1a4b05a647c6f # v1.2.2
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}

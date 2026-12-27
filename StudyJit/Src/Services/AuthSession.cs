@@ -26,6 +26,12 @@ public class AuthSession
 
     public bool IsSignedIn => RefreshToken != null;
 
+    /// <summary>Signed out by the server, not by the person: what they studied and hasn't been sent waits for them to sign in again.</summary>
+    public bool HasExpired { get; private set; }
+
+    /// <summary>What to say about it on the sign-in sheet, when the account was paused for not being used; until the next sign-in.</summary>
+    public string? EndedNotice { get; private set; }
+
     public event EventHandler? Changed;
 
     public Task EnsureLoadedAsync() => _load.Value;
@@ -56,6 +62,7 @@ public class AuthSession
         await SecureStorage.Default.SetAsync(NameKey, auth.Name);
         (RefreshToken, UserId, Email, Name) = (auth.RefreshToken, auth.UserId, auth.Email, auth.Name);
         (AccessToken, AccessTokenExpiresAt) = (auth.AccessToken, auth.AccessTokenExpiresAt);
+        EndedNotice = null;
         // A token renewal is the same account: nothing on screen needs to change.
         if (changedAccount)
             Changed?.Invoke(this, EventArgs.Empty);
@@ -70,8 +77,10 @@ public class AuthSession
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    public void Clear()
+    public void Clear(bool expired = false, string? notice = null)
     {
+        HasExpired = expired;
+        EndedNotice = notice;
         SecureStorage.Default.Remove(RefreshTokenKey);
         SecureStorage.Default.Remove(UserIdKey);
         SecureStorage.Default.Remove(EmailKey);

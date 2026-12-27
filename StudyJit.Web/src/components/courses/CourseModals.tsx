@@ -41,23 +41,29 @@ export function NewCourseModal({
   return (
     <Modal isOpen={isOpen} onClose={onClose} locked={busy} title="New course" icon={<GraduationCap className="w-5 h-5" />}>
       <form onSubmit={submit} className="flex flex-col gap-4">
-        <div className="grid grid-cols-[8rem_1fr] gap-3">
+        <div className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3">
           <div>
-            <label className="label">Code</label>
-            <input className="input" placeholder="BIO 101" value={draft.code} onChange={(e) => setDraft({ ...draft, code: e.target.value })} />
+            <label className="label" htmlFor="course-code">
+              Code
+            </label>
+            <input id="course-code" className="input" placeholder="BIO 101" value={draft.code} onChange={(e) => setDraft({ ...draft, code: e.target.value })} />
           </div>
           <div>
-            <label className="label">Name</label>
-            <input className="input" placeholder="Introduction to Biology" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} autoFocus />
+            <label className="label" htmlFor="course-name">
+              Name
+            </label>
+            <input id="course-name" className="input" placeholder="Introduction to Biology" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} autoFocus />
           </div>
         </div>
         <div>
-          <label className="label">Term (optional)</label>
-          <input className="input" placeholder="Spring 2025" value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
+          <label className="label" htmlFor="course-term">
+            Term (optional)
+          </label>
+          <input id="course-term" className="input" placeholder="Spring 2025" value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
         </div>
         <div>
-          <label className="label">Colour</label>
-          <div className="flex gap-2">
+          <span className="label">Colour</span>
+          <div className="flex flex-wrap gap-2">
             {Object.entries(courseColors).map(([key, c]) => (
               <button
                 type="button"
@@ -67,6 +73,7 @@ export function NewCourseModal({
                   draft.color === key ? "ring-2 ring-offset-2 ring-offset-surface ring-brand scale-110" : "hover:scale-110"
                 }`}
                 aria-label={key}
+                aria-pressed={draft.color === key}
               >
                 {draft.color === key && <Check className="w-4 h-4 text-white" />}
               </button>
@@ -74,7 +81,7 @@ export function NewCourseModal({
           </div>
         </div>
         {error && (
-          <p className="flex items-center gap-2 text-sm text-red-500">
+          <p role="alert" className="flex items-center gap-2 text-sm text-red-500">
             <AlertCircle className="w-4 h-4" /> {error}
           </p>
         )}
@@ -169,6 +176,7 @@ export function ImportCoursesModal({
             </p>
             <div className="relative">
               <textarea
+                aria-label="Your course list"
                 className="input font-mono text-sm min-h-56"
                 placeholder={example}
                 value={text}
@@ -193,7 +201,7 @@ export function ImportCoursesModal({
               )}
             </div>
             {error && (
-              <p className="flex items-center gap-2 text-sm text-red-500">
+              <p role="alert" className="flex items-center gap-2 text-sm text-red-500">
                 <AlertCircle className="w-4 h-4" /> {error}
               </p>
             )}
@@ -222,21 +230,23 @@ export function ImportCoursesModal({
                     className={`w-6 h-6 rounded-md flex-shrink-0 flex items-center justify-center border-2 transition ${
                       d.keep ? "bg-brand border-brand text-white" : "border-stroke"
                     }`}
-                    aria-label={d.keep ? "Skip" : "Keep"}
+                    role="checkbox"
+                    aria-checked={d.keep}
+                    aria-label={`Add ${d.name || d.code}`}
                   >
                     {d.keep && <Check className="w-4 h-4" />}
                   </button>
-                  <input className="input py-1.5 px-2.5 w-28 text-sm font-semibold" value={d.code} placeholder="Code" onChange={(e) => edit(i, { code: e.target.value })} />
-                  <input className="input py-1.5 px-2.5 flex-1 text-sm" value={d.name} onChange={(e) => edit(i, { name: e.target.value })} />
-                  <input className="input py-1.5 px-2.5 w-28 text-sm hidden sm:block" value={d.term} placeholder="Term" onChange={(e) => edit(i, { term: e.target.value })} />
-                  <button onClick={() => setDrafts(drafts.filter((_, j) => j !== i))} className="icon-btn w-8 h-8 hover:text-red-500" aria-label="Remove">
+                  <input className="input py-1.5 px-2.5 w-20 sm:w-28 text-sm font-semibold" value={d.code} placeholder="Code" aria-label="Code" onChange={(e) => edit(i, { code: e.target.value })} />
+                  <input className="input py-1.5 px-2.5 flex-1 min-w-0 text-sm" value={d.name} aria-label="Name" onChange={(e) => edit(i, { name: e.target.value })} />
+                  <input className="input py-1.5 px-2.5 w-28 text-sm hidden sm:block" value={d.term} placeholder="Term" aria-label="Term" onChange={(e) => edit(i, { term: e.target.value })} />
+                  <button onClick={() => setDrafts(drafts.filter((_, j) => j !== i))} className="icon-btn w-8 h-8 hover:text-red-500" aria-label={`Remove ${d.name || d.code}`}>
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </motion.div>
               ))}
             </div>
             {error && (
-              <p className="flex items-center gap-2 text-sm text-red-500">
+              <p role="alert" className="flex items-center gap-2 text-sm text-red-500">
                 <AlertCircle className="w-4 h-4" /> {error}
               </p>
             )}

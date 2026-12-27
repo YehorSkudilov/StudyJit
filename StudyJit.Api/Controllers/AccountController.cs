@@ -20,12 +20,13 @@ public record AccountResponse(string UserId, string Email, string Name, DateTime
 /// Open before the email is verified: this is where it gets verified.
 /// </summary>
 [Route("api/account")]
-[EnableRateLimiting(RateLimits.Auth)]
+[EnableRateLimiting(RateLimits.Account)]
 public class AccountController(
     UserManager<AppUser> users,
     SignInManager<AppUser> signIn,
     TokenService tokens,
     EmailSender email,
+    Attempts attempts,
     ApiDbContext db,
     FileStorage storage,
     AdminAccess admins,
@@ -104,17 +105,16 @@ public class AccountController(
             return Unauthorized();
         if (user.EmailConfirmed)
             return NoContent();
-        // Wrong codes count towards the lockout, so the six digits can't be guessed.
-        if (await users.IsLockedOutAsync(user))
+        // Only a code that was really sent, and a few tries at it, so the six digits can't be guessed.
+        if (user.Email == null || !email.WasSent(user.Email, "verify-email"))
+            return BadRequestError("That code is wrong or has expired.");
+        if (!attempts.TryCode(user.Id, "verify-email"))
             return Error(StatusCodes.Status403Forbidden, "Too many wrong codes. Try again in 15 minutes.");
 
         var result = await users.ConfirmEmailAsync(user, (request.Code ?? "").Trim());
         if (!result.Succeeded)
-        {
-            await users.AccessFailedAsync(user);
             return BadRequestError("That code is wrong or has expired.");
-        }
-        await users.ResetAccessFailedCountAsync(user);
+        attempts.CodeRight(user.Id, "verify-email");
         return NoContent();
     }
 

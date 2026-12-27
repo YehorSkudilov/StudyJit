@@ -1,7 +1,7 @@
-import { Fragment } from "react";
+import { Fragment, memo } from "react";
 
 /** Headings (#, ##, ###), bullet lists (- or *), numbered lists, **bold**, `code` and ``` code blocks. */
-export default function Markdown({ text }: { text: string }) {
+function Markdown({ text }: { text: string }) {
   const blocks: React.ReactNode[] = [];
   const lines = text.replace(/\r/g, "").split("\n");
   let list = null as { ordered: boolean; items: string[] } | null;
@@ -80,8 +80,11 @@ export default function Markdown({ text }: { text: string }) {
   flushParagraph();
   flushList();
   if (code) blocks.push(<CodeBlock key={blocks.length} lines={code} />);
-  return <div className="flex flex-col gap-3 text-[1.02rem]">{blocks}</div>;
+  return <div className="flex flex-col gap-3 text-[1.02rem] break-words">{blocks}</div>;
 }
+
+/** Read again only when the text changes, not at each key typed beside it. */
+export default memo(Markdown);
 
 function CodeBlock({ lines }: { lines: string[] }) {
   const indent = Math.min(...lines.filter((l) => l.trim()).map((l) => /^\s*/.exec(l)![0].length), Infinity);

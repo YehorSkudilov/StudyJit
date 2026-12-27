@@ -2,8 +2,8 @@ namespace StudyJit.Views;
 
 public partial class LoadingPage : ContentPage
 {
-    /// <summary>Long enough for the logo to settle and the dots to breathe once, so it never just flashes.</summary>
-    public static readonly TimeSpan MinShown = TimeSpan.FromMilliseconds(1100);
+    /// <summary>Long enough for the logo to settle, so it never just flashes.</summary>
+    public static readonly TimeSpan MinShown = TimeSpan.FromMilliseconds(650);
 
     public LoadingPage()
     {

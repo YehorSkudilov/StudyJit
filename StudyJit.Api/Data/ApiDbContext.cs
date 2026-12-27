@@ -10,6 +10,8 @@ namespace StudyJit.Api.Data;
 public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbContext<AppUser>(options)
 {
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    /// <summary>When each account was last used, and which are deactivated for not being used (Auth/AccountActivity.cs).</summary>
+    public DbSet<AccountUse> AccountUses => Set<AccountUse>();
     public DbSet<Folder> Folders => Set<Folder>();
     public DbSet<Course> Courses => Set<Course>();
     public DbSet<StoredFile> Files => Set<StoredFile>();
@@ -51,6 +53,13 @@ public class ApiDbContext(DbContextOptions<ApiDbContext> options) : IdentityDbCo
             e.HasIndex(t => t.FamilyId);
             e.HasIndex(t => t.UserId);
             e.HasOne<AppUser>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<AccountUse>(e =>
+        {
+            e.ToTable("account_use");
+            e.HasKey(u => u.UserId);
+            e.HasOne<AppUser>().WithOne().HasForeignKey<AccountUse>(u => u.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         // Deleting an account deletes everything it owns. Folder contents are deleted by the API (see FoldersController),

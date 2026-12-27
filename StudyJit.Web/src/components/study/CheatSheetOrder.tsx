@@ -89,6 +89,7 @@ export default function CheatSheetOrderModal({
           return (
             <button
               key={c.order}
+              aria-pressed={on}
               // A custom order starts from the order showing now.
               onClick={() => onChange(c.order, c.order === "custom" ? titles : [])}
               className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition ${on ? "border-brand bg-brand-soft" : "border-stroke hover:bg-surface-2"}`}
@@ -111,13 +112,13 @@ export default function CheatSheetOrderModal({
               <span className="flex-1 truncate font-medium">{title}</span>
               {order === "custom" && (
                 <>
-                  <button onClick={() => move(i, 0)} disabled={i === 0} className="icon-btn w-7 h-7 disabled:opacity-30" title="Move to the top">
+                  <button onClick={() => move(i, 0)} disabled={i === 0} className="icon-btn w-7 h-7 disabled:opacity-30" title="Move to the top" aria-label={`Move to the top: ${title}`}>
                     <ChevronsUp className="w-4 h-4" />
                   </button>
-                  <button onClick={() => move(i, i - 1)} disabled={i === 0} className="icon-btn w-7 h-7 disabled:opacity-30" title="Move up">
+                  <button onClick={() => move(i, i - 1)} disabled={i === 0} className="icon-btn w-7 h-7 disabled:opacity-30" title="Move up" aria-label={`Move up: ${title}`}>
                     <ArrowUp className="w-4 h-4" />
                   </button>
-                  <button onClick={() => move(i, i + 1)} disabled={i === titles.length - 1} className="icon-btn w-7 h-7 disabled:opacity-30" title="Move down">
+                  <button onClick={() => move(i, i + 1)} disabled={i === titles.length - 1} className="icon-btn w-7 h-7 disabled:opacity-30" title="Move down" aria-label={`Move down: ${title}`}>
                     <ArrowDown className="w-4 h-4" />
                   </button>
                 </>

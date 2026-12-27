@@ -51,10 +51,10 @@ public class SubscriptionsController(
 
     /// <summary>A purchase the app just made or restored: checked with the store, then the account's Pro.</summary>
     [HttpPost("verify")]
-    [EnableRateLimiting(RateLimits.Auth)]
+    [EnableRateLimiting(RateLimits.Account)]
     public async Task<ActionResult<SubscriptionStatusResponse>> Verify(VerifySubscriptionRequest request, CancellationToken ct)
     {
-        if (request.Store is not (GooglePlayBilling.Provider or AppStoreBilling.Provider) || string.IsNullOrWhiteSpace(request.PurchaseToken))
+        if (request.Store is not (GooglePlayBilling.Provider or AppStoreBilling.Provider) || string.IsNullOrWhiteSpace(request.PurchaseToken) || request.PurchaseToken.Length > 512)
             return Problem(statusCode: StatusCodes.Status400BadRequest, title: "That isn't a purchase from Google Play or the App Store.");
         try
         {
@@ -67,6 +67,11 @@ public class SubscriptionsController(
         catch (StoreUnavailableException e)
         {
             return Problem(statusCode: StatusCodes.Status502BadGateway, title: e.Message);
+        }
+        catch (HttpRequestException e)
+        {
+            log.LogWarning(e, "Couldn't reach the store to check a purchase");
+            return Problem(statusCode: StatusCodes.Status502BadGateway, title: "The store couldn't be reached to check this purchase. Please try again later.");
         }
     }
 
@@ -89,7 +94,7 @@ public class SubscriptionsController(
             pro.Enabled,
             own || granted != null || everyone,
             !own && granted == null && everyone,
-            sub == null ? null : new SubscriptionInfo(sub.Provider, sub.ProductId, sub.BasePlanId, sub.State, sub.ExpiresAt, sub.AutoRenewing),
+            sub == null ? null : new SubscriptionInfo(sub.Provider, sub.ProductId, sub.BasePlanId, sub.State == GooglePlayBilling.Refunded ? "EXPIRED" : sub.State, sub.ExpiresAt, sub.AutoRenewing),
             granted,
             pro.FreeGenerations,
             await access.FreeLeftAsync(UserId, ct));

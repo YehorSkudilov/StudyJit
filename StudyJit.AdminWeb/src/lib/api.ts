@@ -29,6 +29,13 @@ export type UserRow = {
   pro: boolean;
   /** Pro an admin gave, until then (ProForever: for good); null for none. */
   proGrantedUntil: string | null;
+  /** The last sign-in, session renewal or signed-in request, on any device; null for none yet. */
+  lastUsedAt?: string | null;
+  /** Deactivated for not being used (or by an admin) since then. */
+  deactivatedAt?: string | null;
+  deactivatedDays?: number | null;
+  /** Never deactivated for not being used. */
+  keepActive?: boolean;
 };
 
 export type DayCount = { date: string; count: number };
@@ -38,6 +45,7 @@ export type DashboardResponse = {
   newUsers7d: number;
   newUsers30d: number;
   disabledUsers: number;
+  deactivatedUsers: number;
   admins: number;
   proMembers: number;
   quizzesTotal: number;

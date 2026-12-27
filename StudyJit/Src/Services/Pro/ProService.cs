@@ -1,3 +1,4 @@
+using System.Net;
 using StudyJit.Models;
 
 namespace StudyJit.Services.Pro;
@@ -11,6 +12,7 @@ public class ProService(ApiClient api, AuthSession session, IStoreBilling store)
 {
     // The last answer, so Profile knows at once whether to show Pro (and never does before the server has said so).
     const string EnabledKey = "pro.enabled";
+    const string UncheckedKey = "pro.unchecked";
 
     public bool IsEnabled { get; private set; } = Preferences.Default.Get(EnabledKey, false);
 
@@ -52,13 +54,33 @@ public class ProService(ApiClient api, AuthSession session, IStoreBilling store)
         return Set(await api.SubscriptionStatusAsync());
     }
 
-    /// <summary>A purchase from the store, for the server to check.</summary>
+    /// <summary>
+    /// A purchase from the store, for the server to check. Kept until the server has answered: the App Store doesn't hand
+    /// a finished purchase out again, so one the server couldn't check would otherwise be paid for and forgotten.
+    /// </summary>
     public async Task<SubscriptionStatusResponse> VerifyAsync(string token)
     {
-        var status = await api.VerifySubscriptionAsync(token, store.Store ?? throw new ApiException("Nothing can be bought on this device."));
-        Set(status);
-        return status;
+        var from = store.Store ?? throw new ApiException("Nothing can be bought on this device.");
+        Preferences.Default.Set(UncheckedKey, $"{AccountId}|{token}");
+        try
+        {
+            var status = await api.VerifySubscriptionAsync(token, from);
+            Preferences.Default.Remove(UncheckedKey);
+            Set(status);
+            return status;
+        }
+        catch (ApiException e) when (e.Status == HttpStatusCode.BadRequest)
+        {
+            // Refused for good; anything else (offline, the store not answering) is tried again.
+            Preferences.Default.Remove(UncheckedKey);
+            throw;
+        }
     }
+
+    /// <summary>This account's purchase the server hasn't been able to check yet; null when there's none.</summary>
+    public string? Unchecked => AccountId is { } id && Preferences.Default.Get(UncheckedKey, "") is { } kept && kept.StartsWith(id + "|")
+        ? kept[(id.Length + 1)..]
+        : null;
 
     SubscriptionStatusResponse? Set(SubscriptionStatusResponse? status)
     {

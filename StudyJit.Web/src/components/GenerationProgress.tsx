@@ -1,6 +1,5 @@
 "use client";
 
-import { motion } from "framer-motion";
 import { Check, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -104,11 +103,7 @@ function Bar({ percent, indeterminate }: { percent: number; indeterminate?: bool
   return (
     <div className="h-2 rounded-full bg-surface-2 overflow-hidden">
       {indeterminate ? (
-        <motion.div
-          className="h-full w-1/3 rounded-full bg-gradient-to-r from-brand to-brand-2"
-          animate={{ x: ["-100%", "300%"] }}
-          transition={{ repeat: Infinity, duration: 1.4, ease: "easeInOut" }}
-        />
+        <div className="animate-slide h-full w-1/3 rounded-full bg-gradient-to-r from-brand to-brand-2" />
       ) : (
         <div
           className="h-full rounded-full bg-gradient-to-r from-brand to-brand-2 transition-[width] duration-700 ease-out"

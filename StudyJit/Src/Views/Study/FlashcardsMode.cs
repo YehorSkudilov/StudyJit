@@ -11,6 +11,8 @@ public class FlashcardsMode : ModeView
     readonly List<Term> _learning = [];
     int _index, _known;
     bool _definitionFirst, _flipped;
+    // A card is flipping or sliding out: taps until it's done don't count (they'd skip the next card).
+    bool _moving;
     Border _card = null!;
     Label _face = null!, _side = null!;
 
@@ -53,6 +55,8 @@ public class FlashcardsMode : ModeView
         var swap = Ui.Ghost("Show definitions first", () => { });
         swap.Clicked += (_, _) =>
         {
+            if (_moving)
+                return;
             _definitionFirst = !_definitionFirst;
             swap.Text = _definitionFirst ? "Show terms first" : "Show definitions first";
             _flipped = false;
@@ -81,21 +85,29 @@ public class FlashcardsMode : ModeView
 
     async Task FlipAsync()
     {
+        if (_moving)
+            return;
+        _moving = true;
         await _card.RotateYToAsync(90, 120, Easing.CubicIn);
         _flipped = !_flipped;
         ShowFace();
         _card.RotationY = -90;
         await _card.RotateYToAsync(0, 120, Easing.CubicOut);
+        _moving = false;
     }
 
     async Task SortAsync(bool known)
     {
+        if (_moving)
+            return;
+        _moving = true;
         if (known)
             _known++;
         else
             _learning.Add(_deck[_index]);
         await _card.TranslateToAsync(known ? 400 : -400, 0, 180, Easing.CubicIn);
         _card.TranslationX = 0;
+        _moving = false;
         _index++;
         if (_index < _deck.Count)
             ShowCard();

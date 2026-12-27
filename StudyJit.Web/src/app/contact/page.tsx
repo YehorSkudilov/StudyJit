@@ -1,3 +1,8 @@
+import type { Metadata } from "next";
+import ContactForm from "./ContactForm";
+
+export const metadata: Metadata = { title: "Contact" };
+
 export default function ContactPage() {
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col items-center justify-center px-6">
@@ -9,29 +14,7 @@ export default function ContactPage() {
           We&apos;d love to hear from you! Send your feedback, questions, or suggestions below.
         </p>
 
-        <form className="space-y-4">
-          <input
-            type="text"
-            placeholder="Your Name"
-            className="input"
-          />
-          <input
-            type="email"
-            placeholder="Your Email"
-            className="input"
-          />
-          <textarea
-            placeholder="Your Message"
-            rows={5}
-            className="input resize-none"
-          />
-          <button
-            type="submit"
-            className="btn-primary w-full py-3"
-          >
-            Send Message
-          </button>
-        </form>
+        <ContactForm />
       </div>
     </div>
   );

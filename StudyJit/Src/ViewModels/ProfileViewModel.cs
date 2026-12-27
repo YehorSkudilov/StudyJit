@@ -8,7 +8,7 @@ using StudyJit.Services.Pro;
 namespace StudyJit.ViewModels;
 
 /// <summary>The Profile tab: the account, StudyJit Pro, links to the website, the app's version, signing out.</summary>
-public partial class ProfileViewModel(ApiClient api, AuthSession session, SyncService sync, DialogService dialogs, ProService pro, AdsService ads)
+public partial class ProfileViewModel(ApiClient api, AuthSession session, SyncService sync, ConnectionState connection, DialogService dialogs, ProService pro, AdsService ads)
     : BaseViewModel
 {
     [ObservableProperty]
@@ -35,7 +35,7 @@ public partial class ProfileViewModel(ApiClient api, AuthSession session, SyncSe
     [ObservableProperty]
     public partial bool ShowAdChoices { get; set; }
 
-    public override async Task OnAppearingAsync()
+    protected override async Task OnAppearingAsync()
     {
         Name = session.Name ?? "";
         Email = session.Email ?? "";
@@ -65,17 +65,31 @@ public partial class ProfileViewModel(ApiClient api, AuthSession session, SyncSe
     Task OpenWebsite(string path) =>
         ApiConfig.WebAddress is { } web ? Browser.Default.OpenAsync(new Uri(web, path), BrowserLaunchMode.SystemPreferred) : Task.CompletedTask;
 
+    [ObservableProperty]
+    public partial string SignOutText { get; set; } = "Sign out";
+
+    /// <summary>Longest wait for what was studied to go up before signing out.</summary>
+    static readonly TimeSpan SendTime = TimeSpan.FromSeconds(15);
+
     [RelayCommand]
     async Task SignOut()
     {
         if (!await dialogs.Confirm("Sign out?", "Your courses and study sets stay in your account.", "Sign out"))
             return;
         // What was studied offline goes up first: signing out clears this device.
-        await sync.SyncNowAsync(download: false);
-        if (sync.Pending > 0 && !await dialogs.Confirm("Not synced yet",
-                "Some of your practice on this device hasn't reached your account (you're offline). Signing out now loses it.",
-                "Sign out anyway", "Stay signed in"))
-            return;
-        await api.SignOutAsync();
+        SignOutText = "Signing out…";
+        try
+        {
+            await Task.WhenAny(sync.SyncNowAsync(download: false), Task.Delay(SendTime));
+            if (await Task.Run(() => sync.Pending) > 0 && !await dialogs.Confirm("Not synced yet",
+                    $"Some of your practice on this device hasn't reached your account{(connection.IsOffline ? " (you're offline)" : "")}. Signing out now loses it.",
+                    "Sign out anyway", "Stay signed in"))
+                return;
+            await api.SignOutAsync();
+        }
+        finally
+        {
+            SignOutText = "Sign out";
+        }
     }
 }

@@ -22,7 +22,7 @@ public class AdsController(AdRewards rewards, ICurrentUser me, ILogger<AdsContro
 
     /// <summary>A token for a rewarded ad about to be shown; 409 when it wouldn't give anything.</summary>
     [HttpPost("rewards")]
-    [EnableRateLimiting(RateLimits.Auth)]
+    [EnableRateLimiting(RateLimits.Account)]
     public async Task<ActionResult<AdRewardResponse>> StartReward(CancellationToken ct) =>
         await rewards.StartAsync(me.Id, ct) is { } token
             ? token
@@ -38,11 +38,13 @@ public class AdsController(AdRewards rewards, ICurrentUser me, ILogger<AdsContro
     public async Task<IActionResult> RewardCallback([FromServices] AdMobVerifier verifier, CancellationToken ct)
     {
         var query = Request.QueryString.Value?.TrimStart('?') ?? "";
-        if (!await verifier.VerifyAsync(query, ct))
+        // Only what's signed counts: the query can carry more after the signature.
+        if (await verifier.VerifyAsync(query, ct) is not { } signed)
             return BadRequest();
-        var token = Request.Query["custom_data"].ToString();
-        var transaction = Request.Query["transaction_id"].ToString();
-        if (!await rewards.GrantAsync(token, transaction, ct))
+        var token = signed.GetValueOrDefault("custom_data", "");
+        var transaction = signed.GetValueOrDefault("transaction_id", "");
+        // Google signs every AdMob publisher's callbacks with the same keys: one for somebody else's ad unit is signed too.
+        if (!await rewards.IsOurUnitAsync(signed.GetValueOrDefault("ad_unit", ""), ct) || !await rewards.GrantAsync(token, transaction, ct))
             log.LogInformation("AdMob reward callback not granted (token {Token}, transaction {Transaction})", token, transaction);
         return Ok();
     }

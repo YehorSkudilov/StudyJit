@@ -4,15 +4,21 @@ namespace StudyJit.Services;
 
 /// <summary>
 /// The study guide and cheat sheet (Markdown, with code blocks and tables) as a page for a WebView, in the app's colours.
+/// The AI writes them from documents that can come from anyone, so nothing in them can be more than text: no HTML, no
+/// attributes ("{onclick=…}", which the advanced extensions as a whole turn on), no media, and a policy that runs no
+/// script and loads nothing.
 /// </summary>
 public static class MarkdownHtml
 {
-    static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder().UseAdvancedExtensions().DisableHtml().Build();
+    static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
+        .UsePipeTables().UseGridTables().UseDefinitionLists().UseEmphasisExtras().UseListExtras().UseTaskLists().UseFootnotes().UseAutoLinks()
+        .DisableHtml().Build();
 
     public static string Page(string markdown) => $$"""
         <!DOCTYPE html>
         <html><head>
         <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
         <style>
           html { background: #0A0F1C; color: #E8EDF6; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px; }
           body { margin: 0; padding: 4px 16px 32px; line-height: 1.55; overflow-wrap: anywhere; }

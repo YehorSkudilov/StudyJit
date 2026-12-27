@@ -64,7 +64,8 @@ public class StudyProgress(LocalStore store, StudyData data, SyncService sync)
     /// <summary>Records a percentage as the set's last score: shown at once, sent when the server can be reached.</summary>
     public void SaveScore(int quizId, double percent)
     {
-        data.SetLastScore(quizId, percent);
+        // Off the UI thread: it rewrites the saved list and the saved set, as the results come up.
+        _ = Task.Run(() => data.SetLastScore(quizId, percent));
         store.Enqueue(SyncService.ScoreKind, new ScoreItem(quizId, Math.Round(percent, 2)));
         sync.Schedule(TimeSpan.FromSeconds(1));
     }

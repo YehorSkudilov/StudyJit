@@ -12,6 +12,7 @@ const filters: [string, string | null][] = [
   ["New", "new"],
   ["Pro", "pro"],
   ["Admins", "admins"],
+  ["Deactivated", "deactivated"],
   ["Disabled", "disabled"],
 ];
 
@@ -49,7 +50,7 @@ export function Users({ filter, create }: { filter: string | null; create: boole
       )}
       <input className={s.input} type="search" placeholder="Search by email or name" value={typed} onChange={(e) => setTyped(e.target.value)} />
       <Chips options={filters} value={filter} onChange={(v) => go(v ? `#/users?filter=${v}` : "#/users")} />
-      <Status busy={busy && !data} error={error} />
+      <Status busy={busy && !data} error={error} onRetry={reload} />
       {data && (data.length === 0 ? <p className={s.caption}>No users match.</p> : <UserList users={data} />)}
     </div>
   );
@@ -66,6 +67,7 @@ export function UserList({ users }: { users: UserRow[] }) {
             <span className={s.small}>
               {u.name ? `${u.email} · ` : ""}
               {u.quizzes} study sets · {u.files} files ({f.bytes(u.storageBytes)}) · joined {f.ago(u.createdAt)}
+              {u.lastUsedAt ? ` · used ${f.ago(u.lastUsedAt)}` : ""}
             </span>
           </span>
           <Badges user={u} />

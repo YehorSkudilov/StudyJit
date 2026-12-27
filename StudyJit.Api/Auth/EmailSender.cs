@@ -19,7 +19,7 @@ public class SmtpOptions
 }
 
 /// <summary>
-/// Emails the one-time codes for email verification and password reset. Without SMTP settings, Development writes the
+/// Emails the one-time codes for email verification, password reset and opening a deactivated account again. Without SMTP settings, Development writes the
 /// mail to the log instead so the flows can be tried locally; anywhere else email features report unavailable.
 /// </summary>
 public class EmailSender(SmtpOptions options, IHostEnvironment env, IMemoryCache sent, ILogger<EmailSender> log)
@@ -30,6 +30,8 @@ public class EmailSender(SmtpOptions options, IHostEnvironment env, IMemoryCache
     static readonly TimeSpan Cooldown = TimeSpan.FromMinutes(1);
     static readonly TimeSpan Window = TimeSpan.FromHours(1);
     const int WindowLimit = 10;
+    // Identity's codes work for up to nine minutes (five at least).
+    static readonly TimeSpan CodeLife = TimeSpan.FromMinutes(10);
 
     public bool IsAvailable => options.IsConfigured || env.IsDevelopment();
 
@@ -72,6 +74,7 @@ public class EmailSender(SmtpOptions options, IHostEnvironment env, IMemoryCache
             return false;
         }
         sent.Set(key, DateTimeOffset.UtcNow + Cooldown, Cooldown);
+        sent.Set("valid-" + key, true, CodeLife);
         Interlocked.Increment(ref window.Count);
 
         if (!options.IsConfigured)
@@ -127,6 +130,25 @@ public class EmailSender(SmtpOptions options, IHostEnvironment env, IMemoryCache
             ? $"That's {WindowLimit} codes in the last hour. Check your inbox and spam, or ask for another in {Wait(wait)}."
             : $"A code was just sent. Check your inbox and spam, or ask for another in {Wait(wait)}.";
     }
+
+    /// <summary>
+    /// Whether a code went to this address for this purpose recently enough to still work. Kept in memory: after a
+    /// restart, another has to be asked for.
+    /// </summary>
+    public bool WasSent(string to, string purpose) => sent.TryGetValue("valid-" + Keys(to, purpose).Key, out _);
+
+    /// <summary>How long until <see cref="SendCodeAsync"/> takes another code for this address and purpose; zero when it does now.</summary>
+    public TimeSpan NextCodeIn(string to, string purpose)
+    {
+        var (key, windowKey) = Keys(to, purpose);
+        var now = DateTimeOffset.UtcNow;
+        var until = sent.TryGetValue(windowKey, out WindowCount? window) && window!.Count >= WindowLimit ? window.Until
+            : sent.TryGetValue(key, out DateTimeOffset next) ? next : now;
+        return until > now ? until - now : TimeSpan.Zero;
+    }
+
+    /// <summary>Whether a code went to this address for this purpose moments ago (within the last minute): it still works.</summary>
+    public bool JustSent(string to, string purpose) => sent.TryGetValue(Keys(to, purpose).Key, out _);
 
     static (string Key, string WindowKey) Keys(string to, string purpose)
     {

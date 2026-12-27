@@ -25,22 +25,35 @@ public sealed class LocalStore : IDisposable
 {
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    readonly SqliteConnection _db;
+    // synchronous = NORMAL: no wait for the disk on each answer; with WAL the file stays sound, also when the app is killed.
+    readonly Lazy<SqliteConnection> _opened;
+    SqliteConnection _db => _opened.Value;
     readonly Lock _lock = new();
 
     public LocalStore(string path)
     {
-        _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString());
-        _db.Open();
-        Execute("""
+        // Opened ahead, off the UI thread: this is made as the app starts.
+        _opened = new(() => Open(path));
+        _ = Task.Run(() => _opened.Value);
+    }
+
+    static SqliteConnection Open(string path)
+    {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
             CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS history (quiz_id INTEGER NOT NULL, key TEXT NOT NULL, seen INTEGER NOT NULL, right INTEGER NOT NULL,
                 wrong INTEGER NOT NULL, PRIMARY KEY (quiz_id, key));
             CREATE TABLE IF NOT EXISTS bests (key TEXT PRIMARY KEY, value REAL NOT NULL, lower_is_better INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            """);
+            """;
+        command.ExecuteNonQuery();
+        return db;
     }
 
     public void Dispose() => _db.Dispose();
@@ -116,21 +129,42 @@ public sealed class LocalStore : IDisposable
             ON CONFLICT (quiz_id, key) DO UPDATE SET seen = MAX(seen, excluded.seen), right = right + excluded.right, wrong = wrong + excluded.wrong
             """, ("$quiz", quizId), ("$key", key), ("$seen", at.ToUnixTimeMilliseconds()), ("$right", correct ? 1 : 0), ("$wrong", correct ? 0 : 1));
 
-    /// <summary>The server's history in place of what's here (once everything here has reached it, so nothing is lost).</summary>
+    /// <summary>
+    /// The server's history in place of what's here (once everything here has reached it, so nothing is lost). Only the rows
+    /// that differ are written: it runs each time the app comes back, and whatever is on screen waits for the lock.
+    /// </summary>
     public void ReplaceHistory(IEnumerable<(int QuizId, string Key, HistoryEntry Entry)> rows)
     {
+        var old = Rows("SELECT quiz_id, key, seen, right, wrong FROM history",
+                r => (Id: (r.GetInt32(0), r.GetString(1)), Values: (r.GetInt64(2), r.GetInt32(3), r.GetInt32(4))))
+            .ToDictionary(x => x.Id, x => x.Values);
+        var changed = new List<(int QuizId, string Key, long Seen, int Right, int Wrong)>();
+        foreach (var (quizId, key, e) in rows)
+        {
+            var values = (e.Seen.ToUnixTimeMilliseconds(), e.Right, e.Wrong);
+            if (!old.Remove((quizId, key), out var here) || here != values)
+                changed.Add((quizId, key, values.Item1, e.Right, e.Wrong));
+        }
+        if (changed.Count + old.Count == 0)
+            return;
         lock (_lock)
         {
             using var transaction = _db.BeginTransaction();
-            using (var clear = Command("DELETE FROM history"))
-                clear.ExecuteNonQuery();
-            foreach (var (quizId, key, e) in rows)
-            {
-                using var insert = Command("INSERT OR REPLACE INTO history (quiz_id, key, seen, right, wrong) VALUES ($quiz, $key, $seen, $right, $wrong)",
-                    ("$quiz", quizId), ("$key", key), ("$seen", e.Seen.ToUnixTimeMilliseconds()), ("$right", e.Right), ("$wrong", e.Wrong));
-                insert.ExecuteNonQuery();
-            }
+            using var delete = Command("DELETE FROM history WHERE quiz_id = $quiz AND key = $key", ("$quiz", 0), ("$key", ""));
+            foreach (var (quizId, key) in old.Keys)
+                Run(delete, quizId, key);
+            using var insert = Command("INSERT OR REPLACE INTO history (quiz_id, key, seen, right, wrong) VALUES ($quiz, $key, $seen, $right, $wrong)",
+                ("$quiz", 0), ("$key", ""), ("$seen", 0L), ("$right", 0), ("$wrong", 0));
+            foreach (var (quizId, key, seen, right, wrong) in changed)
+                Run(insert, quizId, key, seen, right, wrong);
             transaction.Commit();
+        }
+
+        static void Run(SqliteCommand command, params object[] values)
+        {
+            for (var i = 0; i < values.Length; i++)
+                command.Parameters[i].Value = values[i];
+            command.ExecuteNonQuery();
         }
     }
 

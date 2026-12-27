@@ -1,9 +1,7 @@
-"use client";
+import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import { usePathname } from "next/navigation";
 import "./globals.css";
-import Navbar from "@/components/Navbar";
-import AuthGuard from "@/components/AuthGuard";
+import AppFrame from "@/components/AppFrame";
 import { themeScript } from "@/lib/theme";
 
 const geistSans = Geist({
@@ -16,34 +14,23 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// Pages without the Navbar: the landing page and sign-in have their own, and study sessions take the whole screen.
-const NAVBAR_EXCLUDED_PAGES = ["/login", "/study"];
+export const metadata: Metadata = {
+  title: { default: "StudyJit · Learn smarter with AI", template: "%s · StudyJit" },
+  description: "Turn your notes into quizzes, flashcards, matching games and study guides, made by AI.",
+};
 
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const pathname = usePathname();
-
-  const shouldShowNavbar =
-    pathname !== "/" &&
-    !NAVBAR_EXCLUDED_PAGES.some((excludedPath) => pathname === excludedPath || pathname?.startsWith(`${excludedPath}/`));
-
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-        <title>StudyJit · Learn smarter with AI</title>
-        <meta
-          name="description"
-          content="Turn your notes into quizzes, flashcards, matching games and study guides, made by AI."
-        />
       </head>
       <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
-        {shouldShowNavbar && <Navbar />}
-
-        <AuthGuard>{children}</AuthGuard>
+        <AppFrame>{children}</AppFrame>
       </body>
     </html>
   );

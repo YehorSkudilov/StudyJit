@@ -29,6 +29,15 @@ study mode work without a connection:
   course reading and file sorting, and marking Exam answers (offline it shows the model answer to compare with).
 - Signing out clears the device; anything not sent yet is sent first, or the app asks before losing it.
 
+## Accounts nobody uses
+
+An account not used on any device for 30 days (web admin › Settings › Accounts; 0 turns it off) is paused: signed out,
+nothing deleted. Signing in then asks for a code sent to its email (`SignInViewModel`, AppSkeleton's `PausedAccount`),
+and everything is as it was. The website does the same, and so does resetting the password. Days count from the first
+start of the server with this. Admins, accounts without a verified email and ones marked "Never deactivate" in the web
+admin (do that for the store reviewers') are left alone. The server's part is `StudyJit.Api/Auth/AccountActivity.cs`;
+`Build/e2e/inactive.py` checks it against a scratch database.
+
 ## Running it
 
 AppSkeleton is referenced as `../../AppSkeleton`, so clone it next to this repository:

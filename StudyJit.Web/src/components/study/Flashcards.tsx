@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useMotionValue, useTransform, type PanInfo } f
 import { Check, Repeat, RotateCcw, Shuffle, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { shuffle, type StudyQuiz, type Term } from "@/lib/study";
+import { keyTaken } from "@/lib/hooks";
 import Confetti from "@/components/ui/Confetti";
 import StudyShell, { ShellStat } from "./StudyShell";
 
@@ -49,7 +50,7 @@ export default function Flashcards({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (finished) return;
+      if (finished || keyTaken(e)) return;
       if (e.key === " " || e.key === "ArrowUp" || e.key === "ArrowDown") {
         e.preventDefault();
         setFlipped((f) => !f);
@@ -145,15 +146,15 @@ export default function Flashcards({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
             </AnimatePresence>
           </div>
 
-          <div className="mt-8 flex items-center justify-center gap-4">
-            <button onClick={undo} disabled={index === 0} className="icon-btn" title="Undo (Z)">
+          <div className="mt-8 flex items-center justify-center gap-2 sm:gap-4">
+            <button onClick={undo} disabled={index === 0} className="icon-btn" title="Undo (Z)" aria-label="Undo">
               <Undo2 className="w-5 h-5" />
             </button>
             <motion.button
               whileTap={{ scale: 0.9 }}
               onClick={() => sort(false)}
-              className="w-16 h-16 rounded-full border-2 border-orange-400 text-orange-500 flex items-center justify-center hover:bg-orange-400/10 transition"
-              title="Still learning (←)"
+              className="w-16 h-16 flex-shrink-0 rounded-full border-2 border-orange-400 text-orange-500 flex items-center justify-center hover:bg-orange-400/10 transition"
+              title="Still learning (←)" aria-label="Still learning"
             >
               <X className="w-7 h-7" />
             </motion.button>
@@ -163,8 +164,8 @@ export default function Flashcards({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
             <motion.button
               whileTap={{ scale: 0.9 }}
               onClick={() => sort(true)}
-              className="w-16 h-16 rounded-full border-2 border-emerald-500 text-emerald-500 flex items-center justify-center hover:bg-emerald-500/10 transition"
-              title="Know it (→)"
+              className="w-16 h-16 flex-shrink-0 rounded-full border-2 border-emerald-500 text-emerald-500 flex items-center justify-center hover:bg-emerald-500/10 transition"
+              title="Know it (→)" aria-label="Know it"
             >
               <Check className="w-7 h-7" />
             </motion.button>
@@ -174,7 +175,7 @@ export default function Flashcards({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
                 setFlipped(false);
               }}
               className="icon-btn"
-              title="Swap front and back"
+              title="Swap front and back" aria-label="Swap front and back"
             >
               <Shuffle className="w-5 h-5" />
             </button>
@@ -238,8 +239,8 @@ function SwipeCard({
         transition={{ type: "spring", stiffness: 260, damping: 24 }}
         onTap={onFlip}
       >
-        <Face label={frontLabel} text={front} />
-        <Face label={backLabel} text={back} back />
+        <Face label={frontLabel} text={front} hidden={flipped} />
+        <Face label={backLabel} text={back} back hidden={!flipped} />
       </motion.div>
       <motion.span
         style={{ opacity: knowOpacity }}
@@ -257,17 +258,18 @@ function SwipeCard({
   );
 }
 
-function Face({ label, text, back }: { label: string; text: string; back?: boolean }) {
+function Face({ label, text, back, hidden }: { label: string; text: string; back?: boolean; hidden: boolean }) {
   const long = text.length > 140;
   return (
     <div
+      aria-hidden={hidden}
       className={`absolute inset-0 backface-hidden card flex flex-col p-6 sm:p-8 ${
         back ? "[transform:rotateY(180deg)] bg-gradient-to-br from-brand-soft to-surface" : ""
       }`}
     >
       <span className="text-xs font-bold uppercase tracking-wider text-brand">{label}</span>
-      <div className="flex-1 flex items-center justify-center overflow-y-auto">
-        <p className={`text-center font-bold leading-snug ${long ? "text-lg" : text.length > 60 ? "text-2xl" : "text-3xl sm:text-4xl"}`}>{text}</p>
+      <div className="flex-1 min-h-0 flex overflow-y-auto">
+        <p className={`m-auto text-center break-words font-bold leading-snug ${long ? "text-base sm:text-lg" : text.length > 60 ? "text-xl sm:text-2xl" : "text-3xl sm:text-4xl"}`}>{text}</p>
       </div>
       <span className="text-center text-xs text-muted">Tap to flip</span>
     </div>

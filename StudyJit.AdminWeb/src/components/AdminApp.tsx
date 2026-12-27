@@ -39,8 +39,8 @@ const screens: Screen[] = [
   sharedScreens.logs(),
   sharedScreens.stats(),
   sharedScreens.access("System", { tabNames }),
-  // Sign-up, StudyJit Pro (subscriptions, the free generations) and the ads (AdMob units). The API's GET/PUT api/admin/config.
-  sharedScreens.settings("System", { resetNote: "Sign-up opens, subscriptions go back off, and the ads lose their units (no ads)." }),
+  // Sign-up, accounts nobody uses, StudyJit Pro (subscriptions, the free generations) and the ads (AdMob units). The API's GET/PUT api/admin/config.
+  sharedScreens.settings("System", { resetNote: "Sign-up opens, accounts not used for 30 days are deactivated, subscriptions go back off, and the ads lose their units (no ads)." }),
   // Your own account: its password (change it, or reset it with an emailed code).
   { id: "account", title: "Account", permission: null, icon: "account", render: () => <AccountScreen /> },
 ];

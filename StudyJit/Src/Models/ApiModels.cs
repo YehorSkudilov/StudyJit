@@ -18,9 +18,14 @@ public record AuthOptions(bool SignUpEnabled);
 
 public record Profile(string Id, string Name, string Email, string? Bio);
 
+public record ProfileUpdated(AuthResponse? Session);
+
 public record UpdateProfileRequest(string? Name, string? Email, string? Bio, string? CurrentPassword, string? NewPassword);
 
-public record ErrorBody(string? Error, string? Title);
+/// <param name="Code">Which refusal it is, for the ones the app acts on; with the fields of an account paused for not being used
+/// (AppSkeleton's PausedAccount).</param>
+public record ErrorBody(string? Error, string? Title, string? Code = null, string? Ticket = null, DateTimeOffset? TicketExpiresAt = null,
+    string? Email = null, int? InactiveDays = null, bool? CodeSent = null, int? RetryAfter = null);
 
 public class Course
 {
@@ -64,11 +69,16 @@ public class QuizSummary
     [JsonPropertyName("course_id")] public int? CourseId { get; set; }
     [JsonPropertyName("folder_id")] public int? FolderId { get; set; }
     [JsonPropertyName("last_score")] public decimal? LastScore { get; set; }
+    /// <summary>Only from an older API; now it sends how many there are and which version instead.</summary>
     public List<Question> Questions { get; set; } = [];
+    [JsonPropertyName("question_count")] public int? QuestionCount { get; set; }
+    public string? Version { get; set; }
     public string Kind { get; set; } = "set";
     [JsonPropertyName("source_ids")] public List<int> SourceIds { get; set; } = [];
     public GenerationProgressInfo? Progress { get; set; }
+    [JsonPropertyName("queue_number")] public int? QueueNumber { get; set; }
 
+    [JsonIgnore] public int Count => QuestionCount ?? Questions.Count;
     public bool IsExam => Kind == "exam";
 }
 

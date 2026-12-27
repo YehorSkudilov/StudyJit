@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect } from "react";
+import { useState } from "react";
 import type { QuizRow } from "@/lib/api";
 import * as f from "@/lib/format";
-import { ActionRow, Head, Status, StatusBadge, useAct, useAdmin, useLoad } from "./ui";
+import { ActionRow, Head, Status, StatusBadge, useAct, useAdmin, useEvery, useLoad } from "./ui";
 import s from "@/kit/admin.module.css";
 
 /** Quiz generation: what's running, the queue in order, recent failures to retry. */
@@ -13,15 +13,16 @@ export function Generation() {
   const { act, working } = useAct(reload);
 
   // The queue moves on its own; keep it current while it's open.
-  useEffect(() => {
-    const timer = setInterval(reload, 5000);
-    return () => clearInterval(timer);
-  }, [reload]);
+  useEvery(5, reload);
+
+  // Each reload starts by clearing the error: the last one stays up until one succeeds, so it doesn't blink.
+  const [shown, setShown] = useState<string | null>(null);
+  if (!busy && shown !== error) setShown(error);
 
   return (
     <div className={s.stack}>
       <Head title="Generation" caption="Study sets and exams the AI is writing, in order." onRefresh={reload} />
-      <Status busy={busy && !d} error={error} />
+      <Status busy={busy && !d && !shown} error={shown} onRetry={reload} />
       {d && (
         <>
           {!d.openAiConfigured && (

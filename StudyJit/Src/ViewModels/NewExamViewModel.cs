@@ -29,21 +29,19 @@ public partial class NewExamViewModel(ApiClient api, StudyData data, DialogServi
     [ObservableProperty]
     public partial bool IsSaving { get; set; }
 
-    public override async Task OnAppearingAsync()
-    {
-        if (Sets.Count > 0)
-            return;
-        await LoadAsync(async () =>
-        {
-            var quizzes = await data.QuizzesAsync(_courseId);
-            foreach (var q in quizzes.Where(q => !q.IsExam && q.GenerationStatus == GenerationStatus.Success).OrderBy(q => q.Name))
-                Sets.Add(new(q));
-        }, true);
-    }
+    // The saved list at once, then the server's; what's been unticked meanwhile stays so.
+    protected override Task OnAppearingAsync() => IsSaving ? Task.CompletedTask
+        : LoadAsync(() => data.CachedQuizzes(_courseId), () => data.QuizzesAsync(_courseId), Show, Sets.Count == 0);
+
+    void Show(List<QuizSummary> quizzes) =>
+        Sets.Show(quizzes.Where(q => !q.IsExam && q.GenerationStatus == GenerationStatus.Success).OrderBy(q => q.Name).Select(q => new PickItem(q)).ToList(),
+            s => s.Quiz.Id, (_, _) => { });
 
     [RelayCommand]
     async Task Create()
     {
+        if (IsSaving)
+            return;
         var picked = Sets.Where(s => s.IsPicked).Select(s => s.Quiz.Id).ToList();
         if (string.IsNullOrWhiteSpace(Name))
         {

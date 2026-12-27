@@ -2,7 +2,8 @@
 
 import { motion } from "framer-motion";
 import { ArrowRight, CheckCircle2, Lightbulb, XCircle } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useId, useRef } from "react";
+import { keyTaken } from "@/lib/hooks";
 
 const praise = ["Nice!", "Correct!", "Great job!", "You got it!", "Spot on!", "Excellent!"];
 const encouragement = ["Not quite", "Almost", "Keep going", "Good try"];
@@ -24,9 +25,12 @@ export default function Feedback({
   /** For typed answers: count it as right after all. */
   onOverride?: () => void;
 }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const resultId = useId();
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && !keyTaken(e)) {
         e.preventDefault();
         onContinue();
       }
@@ -38,6 +42,12 @@ export default function Feedback({
       window.removeEventListener("keydown", onKey);
     };
   }, [onContinue]);
+
+  // The keyboard goes on to Continue (the answer it was on is locked now), which reads the result out.
+  useEffect(() => {
+    const timer = setTimeout(() => button.current?.focus({ preventScroll: true }), 150);
+    return () => clearTimeout(timer);
+  }, []);
 
   const word = (list: string[]) => list[(answer.length + (given?.length ?? 0)) % list.length];
 
@@ -54,7 +64,7 @@ export default function Feedback({
         <motion.span initial={{ scale: 0, rotate: -30 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: "spring", stiffness: 500, damping: 15 }}>
           {correct ? <CheckCircle2 className="w-7 h-7 text-emerald-500" /> : <XCircle className="w-7 h-7 text-red-500" />}
         </motion.span>
-        <div className="flex-1 min-w-0">
+        <div className="flex-1 min-w-0" id={resultId}>
           <p className={`font-bold text-lg ${correct ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>
             {correct ? word(praise) : word(encouragement)}
           </p>
@@ -83,7 +93,7 @@ export default function Feedback({
             I was right
           </button>
         )}
-        <button onClick={onContinue} className="btn-primary">
+        <button ref={button} onClick={onContinue} className="btn-primary" aria-describedby={resultId}>
           Continue <ArrowRight className="w-4 h-4" />
         </button>
       </div>

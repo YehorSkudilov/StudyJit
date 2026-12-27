@@ -98,10 +98,20 @@ public class TabView : PageBase
     public override async void Load()
     {
         if (BindingContext is BaseViewModel vm)
-            await vm.OnAppearingAsync();
+            await vm.AppearAsync();
     }
 
-    public override void Unload() => (BindingContext as BaseViewModel)?.OnDisappearing();
+    public override void Unload() => (BindingContext as BaseViewModel)?.Disappear();
+
+    /// <summary>A sync has just downloaded everything: the tab shows that.</summary>
+    public async void ShowSaved()
+    {
+        if (BindingContext is BaseViewModel vm)
+            await vm.ShowSavedAsync();
+    }
+
+    /// <summary>Signed out, or in as someone else: nothing of the last account stays.</summary>
+    public void Forget() => (BindingContext as BaseViewModel)?.Forget();
 
     /// <summary>Pulled down (see MainPage): the tab fetches everything again.</summary>
     public override Task RefreshAsync() => (BindingContext as BaseViewModel)?.RefreshAsync() ?? Task.CompletedTask;

@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using StudyJit.Api.Auth;
@@ -38,22 +39,24 @@ public record DeletedFileResponse(bool Success, int Id);
 /// <summary>The user's files: uploads (in chunks) and YouTube downloads, which quizzes are generated from.</summary>
 [Route("api/items/files")]
 public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStorage storage, TimeProvider clock, IOptions<JsonOptions> json,
-    StudySetSync studySets) : ApiControllerBase
+    StudySetSync studySets, QuizGenerationQueue queue, Attempts attempts) : ApiControllerBase
 {
     /// <summary>Most a chunk may be (the web app sends 5 MB).</summary>
     const int MaxChunkBytes = 16 * 1024 * 1024;
+    const int MaxFiles = 5000;
+    const int YouTubeAnHour = 20;
 
     /// <summary>Every file, or with course={id} a course's, newest first (the web app picks a folder's own).</summary>
     [HttpGet]
     [ProducesResponseType<List<FileRow>>(StatusCodes.Status200OK)]
-    public async Task<IActionResult> List(int? course)
+    public async Task<IActionResult> List(int? course, CancellationToken ct)
     {
         var userId = me.Id;
         var files = db.Files.Where(f => f.UserId == userId);
         if (course != null)
             files = files.Where(f => f.CourseId == course);
         return Ok(await files.OrderByDescending(f => f.UploadedAt)
-            .Select(f => new FileRow(f.Id, f.Name, f.FolderId, f.CourseId, f.Size, f.MimeType, f.UploadedAt)).ToListAsync());
+            .Select(f => new FileRow(f.Id, f.Name, f.FolderId, f.CourseId, f.Size, f.MimeType, f.UploadedAt)).ToListAsync(ct));
     }
 
     [HttpDelete("{id:int}")]
@@ -67,7 +70,7 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
         db.Files.Remove(file);
         await db.SaveChangesAsync();
         storage.Delete(file.Path);
-        await studySets.FoldersChangedAsync([file.FolderId], HttpContext.RequestAborted);
+        await studySets.FoldersChangedAsync([file.FolderId], CancellationToken.None);
         return Ok(new DeletedFileResponse(true, id));
     }
 
@@ -83,7 +86,7 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
         await db.SaveChangesAsync();
         foreach (var file in files)
             storage.Delete(file.Path);
-        await studySets.FoldersChangedAsync(files.Select(f => f.FolderId), HttpContext.RequestAborted);
+        await studySets.FoldersChangedAsync(files.Select(f => f.FolderId), CancellationToken.None);
         return Ok(Success());
     }
 
@@ -103,6 +106,7 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
     /// top). The zip is built in a temporary file, removed once it's sent.
     /// </summary>
     [HttpPost("download")]
+    [EnableRateLimiting(RateLimits.Zip)]
     public async Task<IActionResult> DownloadMany(DownloadFilesRequest request, CancellationToken ct)
     {
         if (request.Ids is not { Length: > 0 })
@@ -171,12 +175,14 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
     /// Two uses, told apart by Content-Type:
     /// <list type="bullet">
     ///   <item>A chunk of a file: the raw bytes, with Content-Range (bytes start-end/total), X-Filename (URL-encoded) and
-    ///   X-Folder (a folder id or "root"). Chunks come in order; the file is listed once the last one arrives.</item>
+    ///   X-Folder (a folder id or "root"). Chunks come in order; the file is listed once the last one arrives, replacing one
+    ///   with the same name in the same place.</item>
     ///   <item>application/json { url, folder }: downloads a YouTube video, answering with server-sent events
     ///   ({ percent }, then { status: "complete" } or { status: "error", error }).</item>
     /// </list>
     /// </summary>
     [HttpPost("upload")]
+    [EnableRateLimiting(RateLimits.Upload)]
     [RequestSizeLimit(MaxChunkBytes)]
     [RawBody]
     [ProducesResponseType<ChunkResponse>(StatusCodes.Status200OK)]
@@ -184,22 +190,34 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
     {
         if (Request.ContentType?.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true)
         {
-            var request = await JsonSerializer.DeserializeAsync<YouTubeRequest>(Request.Body, json.Value.JsonSerializerOptions, ct);
+            YouTubeRequest? request;
+            try
+            {
+                request = await JsonSerializer.DeserializeAsync<YouTubeRequest>(Request.Body, json.Value.JsonSerializerOptions, ct);
+            }
+            catch (JsonException)
+            {
+                return BadRequestError("Missing YouTube URL.");
+            }
             if (string.IsNullOrWhiteSpace(request?.Url))
                 return BadRequestError("Missing YouTube URL.");
             if (request.Course != null && !await CoursesController.Owns(db, me.Id, request.Course.Value, ct))
                 return NotFoundError("Course not found.");
+            if (await NoRoomAsync(me.Id, 0, ct) is { } full)
+                return BadRequestError(full);
+            if (!attempts.TryTake($"youtube:{me.Id}", YouTubeAnHour, TimeSpan.FromHours(1)))
+                return Error(StatusCodes.Status429TooManyRequests, "That's a lot of videos. Please try again in an hour.");
             await DownloadYouTube(youTube, request.Url.Trim(), FoldersController.ParseFolder(request.Folder), request.Course, ct);
             return new EmptyResult();
         }
 
+        // Several files going up together are generated from once, not once each.
+        using var uploading = queue.Uploading(me.Id);
         var range = ContentRangePattern().Match(Request.Headers.ContentRange.ToString());
         var fileName = Uri.UnescapeDataString(Request.Headers["X-Filename"].ToString());
-        if (!range.Success || fileName.Length == 0)
+        if (!range.Success || fileName.Length == 0 || !long.TryParse(range.Groups[1].Value, out var start)
+            || !long.TryParse(range.Groups[2].Value, out var end) || !long.TryParse(range.Groups[3].Value, out var total))
             return BadRequestError("Missing or invalid Content-Range or X-Filename header.");
-        var start = long.Parse(range.Groups[1].Value);
-        var end = long.Parse(range.Groups[2].Value);
-        var total = long.Parse(range.Groups[3].Value);
         if (end < start || end >= total)
             return BadRequestError("Invalid Content-Range header.");
 
@@ -213,17 +231,71 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
         if (folderId != null && courseId != null && !await db.Folders.AnyAsync(f => f.Id == folderId && f.CourseId == courseId, ct))
             return NotFoundError("Folder not found in this course.");
 
-        var path = storage.PathFor(userId, fileName);
-        if (start > 0 && (!System.IO.File.Exists(path) || new FileInfo(path).Length != start))
-            return ConflictError("Chunks arrived out of order. Please upload the file again.");
+        if (total > storage.MaxFileBytes)
+            return BadRequestError($"Files can be up to {Gigabytes(storage.MaxFileBytes)}.");
+        // The whole file when it starts, then what's really there as it grows.
+        if (await NoRoomAsync(userId, start == 0 ? total : end - start + 1, ct) is { } noRoom)
+            return BadRequestError(noRoom);
 
-        await using (var stream = new FileStream(path, start == 0 ? FileMode.Create : FileMode.Append, FileAccess.Write))
-            await Request.Body.CopyToAsync(stream, ct);
+        // The chunks gather aside, so the file it replaces (if any) stays until this one is whole.
+        var name = FileStorage.SafeName(fileName);
+        var part = storage.PartPath(userId, $"{courseId}/{folderId}/{total}/{name}");
+        if (start > 0 && (!System.IO.File.Exists(part) || new FileInfo(part).Length != start))
+            return ConflictError("Chunks arrived out of order. Please upload the file again.");
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(part, start == 0 ? FileMode.Create : FileMode.Open, FileAccess.Write, FileShare.None);
+        }
+        catch (IOException)
+        {
+            return ConflictError("This file is being uploaded already.");
+        }
+        await using (stream)
+        {
+            stream.Position = start;
+            // Its declared size and no more. (An empty file comes as an empty chunk of "0-0/1".)
+            var expected = end - start + 1;
+            var received = await CopyUpToAsync(Request.Body, stream, expected, ct);
+            if (received != expected && !(total == 1 && received == 0))
+            {
+                stream.SetLength(start);
+                return BadRequestError("That chunk isn't the size it says. Please upload the file again.");
+            }
+        }
 
         if (end + 1 >= total)
-            await AddFile(userId, path, folderId, courseId, ct);
+            await AddFile(userId, part, name, folderId, courseId, ct);
         return Ok(new ChunkResponse(true, start, end, total, folderId));
     }
+
+    /// <summary>Copies up to <paramref name="most"/> bytes; returns how many there were, more than that if there were more.</summary>
+    static async Task<long> CopyUpToAsync(Stream from, Stream to, long most, CancellationToken ct)
+    {
+        var buffer = new byte[81920];
+        long copied = 0;
+        for (int read; (read = await from.ReadAsync(buffer, ct)) > 0;)
+        {
+            if ((copied += read) > most)
+                return copied;
+            await to.WriteAsync(buffer.AsMemory(0, read), ct);
+        }
+        return copied;
+    }
+
+    /// <summary>Why this account can't store <paramref name="more"/> bytes, or null when it can.</summary>
+    async Task<string?> NoRoomAsync(string userId, long more, CancellationToken ct)
+    {
+        var files = db.Files.Where(f => f.UserId == userId);
+        if (await files.CountAsync(ct) >= MaxFiles)
+            return $"You can have up to {MaxFiles:N0} files. Delete some first.";
+        var used = await files.SumAsync(f => f.Size, ct) + storage.PartBytes(userId);
+        return used + more > storage.MaxUserBytes
+            ? $"That doesn't fit: an account has room for {Gigabytes(storage.MaxUserBytes)} of files. Delete some first."
+            : null;
+    }
+
+    static string Gigabytes(long bytes) => $"{bytes / (1024d * 1024 * 1024):0.#} GB";
 
     async Task DownloadYouTube(YouTubeDownloader youTube, string url, int? folderId, int? courseId, CancellationToken ct)
     {
@@ -240,37 +312,64 @@ public partial class FilesController(ApiDbContext db, ICurrentUser me, FileStora
         }
 
         var userId = me.Id;
+        var folder = storage.NewPartFolder(userId);
         try
         {
             if (folderId != null && !await db.Folders.AnyAsync(f => f.Id == folderId && f.UserId == userId && f.Context == FolderContext.Files, ct))
                 throw new InvalidOperationException("Folder not found.");
-            var path = await youTube.DownloadAsync(userId, url, percent => Send(new { percent = Math.Round(percent, 1) }), ct);
+            var path = await youTube.DownloadAsync(userId, url, folder, percent => Send(new { percent = Math.Round(percent, 1) }), ct);
             await Send(new { status = "merging" });
-            await AddFile(userId, path, folderId, courseId, ct);
+            if (await NoRoomAsync(userId, 0, ct) is { } full)
+                throw new InvalidOperationException(full);
+            await AddFile(userId, path, FileStorage.SafeName(Path.GetFileName(path)), folderId, courseId, ct);
             await Send(new { percent = 100, status = "complete" });
         }
         catch (InvalidOperationException e)
         {
             await Send(new { status = "error", error = e.Message });
         }
+        finally
+        {
+            // What a download that failed or was stopped left behind.
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Given up with the other unfinished ones later.
+            }
+        }
     }
 
-    async Task AddFile(string userId, string path, int? folderId, int? courseId, CancellationToken ct)
+    /// <summary>Lists a finished upload or download, taking it out of the unfinished ones.</summary>
+    async Task AddFile(string userId, string part, string name, int? folderId, int? courseId, CancellationToken ct)
     {
-        var name = Path.GetFileName(path);
-        // Uploading a file with the same name again replaces it.
-        var existing = await db.Files.FirstOrDefaultAsync(f => f.UserId == userId && f.Path == path, ct);
-        var previousFolder = existing?.FolderId;
-        var file = existing ?? db.Files.Add(new StoredFile { UserId = userId, Path = path }).Entity;
-        file.Name = name;
-        file.FolderId = folderId;
-        file.CourseId = courseId ?? file.CourseId;
-        file.Size = new FileInfo(path).Length;
-        file.MimeType = FileStorage.MimeTypeOf(name);
-        file.UploadedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
-        // A file landing in (or leaving) a course folder regenerates that folder's study set.
-        await studySets.FoldersChangedAsync([previousFolder, file.FolderId], ct);
+        // Uploading a file with the same name to the same place again replaces it; elsewhere, it's another file.
+        var existing = await db.Files.FirstOrDefaultAsync(f => f.UserId == userId && f.Name == name && f.FolderId == folderId && f.CourseId == courseId, ct);
+        var path = storage.Keep(userId, part, name);
+        var replaced = existing?.Path;
+        try
+        {
+            var file = existing ?? db.Files.Add(new StoredFile { UserId = userId }).Entity;
+            file.Path = path;
+            file.Name = name;
+            file.FolderId = folderId;
+            file.CourseId = courseId;
+            file.Size = new FileInfo(path).Length;
+            file.MimeType = FileStorage.MimeTypeOf(name);
+            file.UploadedAt = clock.GetUtcNow();
+            await db.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            storage.Delete(path);
+            throw;
+        }
+        if (replaced != null)
+            storage.Delete(replaced);
+        // A file landing in a course folder regenerates that folder's study set.
+        await studySets.FoldersChangedAsync([folderId], ct);
     }
 
     [GeneratedRegex(@"^bytes (\d+)-(\d+)/(\d+)$")]

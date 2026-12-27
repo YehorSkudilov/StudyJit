@@ -20,6 +20,8 @@ public partial class ErrorReports(TimeProvider time, ILogger<ErrorReports> log)
     public const int KeepDays = 30;
     const int MaxDetail = 32_000;
     const int Frames = 4;
+    /// <summary>Longest line of a stack that's read; the pattern for compiler-made names takes the square of it.</summary>
+    const int MaxFrame = 1000;
     const string OwnPrefix = "StudyJit";
 
     /// <summary>One error: kept as an occurrence and counted in its report (made if it's the first). Saves.</summary>
@@ -30,6 +32,8 @@ public partial class ErrorReports(TimeProvider time, ILogger<ErrorReports> log)
     {
         var nowUtc = time.GetUtcNow();
         var now = at is { } a && a <= nowUtc && a > nowUtc.AddDays(-KeepDays) ? a : nowUtc;
+        // Clipped before anything looks for patterns in them.
+        (message, detail) = (Clip(message, 4096), Clip(detail, MaxDetail));
         var fingerprint = Fingerprint(source, type, detail, message);
         person ??= userId;
         for (var attempt = 0; attempt < 2; attempt++)
@@ -81,6 +85,10 @@ public partial class ErrorReports(TimeProvider time, ILogger<ErrorReports> log)
                 await db.SaveChangesAsync(CancellationToken.None);
                 // Older occurrences go (their reports stay, with their counts).
                 await db.ServerErrors.Where(e => e.At < nowUtc.AddDays(-KeepDays)).ExecuteDeleteAsync(CancellationToken.None);
+                // So do the app's and the admin web's reports of something that happened once, months ago, and nobody touched:
+                // anyone can send those.
+                await db.ErrorReports.Where(r => r.Source != BugSources.Server && r.Count == 1 && r.Status == BugStatus.Open && r.LastSeen < nowUtc.AddDays(-KeepDays * 3))
+                    .ExecuteDeleteAsync(CancellationToken.None);
                 return;
             }
             catch (DbUpdateException) when (attempt == 0)
@@ -139,7 +147,7 @@ public partial class ErrorReports(TimeProvider time, ILogger<ErrorReports> log)
         [.. detail.Split('\n')
             .Select(l => l.Trim())
             .Where(l => l.StartsWith("at ", StringComparison.Ordinal))
-            .Select(l => l[3..])
+            .Select(l => l.Length > MaxFrame ? l[3..MaxFrame] : l[3..])
             .Select(l => l.Split(" in ", 2)[0])
             .Select(l => CompilerNumbers().Replace(l, ""))
             .Select(l => l.Split('(', 2)[0].Trim())

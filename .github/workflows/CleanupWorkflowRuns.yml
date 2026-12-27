@@ -6,6 +6,7 @@ on:
 jobs:
   cleanup:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     permissions:
       actions: write
@@ -31,39 +32,50 @@ jobs:
               break
             fi
 
+            DELETED=0
             while read -r ARTIFACT_ID; do
               if [ -n "$ARTIFACT_ID" ]; then
                 echo "Deleting artifact: $ARTIFACT_ID"
                 gh api \
                   --method DELETE \
-                  "repos/$REPO/actions/artifacts/$ARTIFACT_ID" || true
+                  "repos/$REPO/actions/artifacts/$ARTIFACT_ID" && DELETED=1
               fi
             done <<< "$ARTIFACTS"
+            if [ "$DELETED" = 0 ]; then
+              echo "The rest can't be deleted now."
+              break
+            fi
           done
 
           echo "======================================"
           echo "Deleting all GitHub Actions workflow runs"
           echo "======================================"
 
+          # Not this run, which can't be deleted while it's going; and a pass that deletes nothing is the last.
           while true; do
             RUNS=$(gh run list \
               --repo "$REPO" \
               --limit 100 \
               --json databaseId \
-              --jq '.[].databaseId')
+              --jq ".[].databaseId | select(. != $GITHUB_RUN_ID)")
 
             if [ -z "$RUNS" ]; then
               echo "No workflow runs remaining."
               break
             fi
 
+            DELETED=0
             while read -r RUN_ID; do
               if [ -n "$RUN_ID" ]; then
                 echo "Deleting workflow run: $RUN_ID"
                 gh run delete "$RUN_ID" \
-                  --repo "$REPO" || true
+                  --repo "$REPO" && DELETED=1
               fi
             done <<< "$RUNS"
+            if [ "$DELETED" = 0 ]; then
+              echo "The rest can't be deleted now."
+              break
+            fi
           done
 
           echo "======================================"

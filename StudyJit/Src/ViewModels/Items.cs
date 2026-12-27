@@ -1,4 +1,6 @@
+using System.Collections.ObjectModel;
 using System.Windows.Input;
+using CommunityToolkit.Mvvm.ComponentModel;
 using StudyJit.Models;
 using StudyJit.Services;
 
@@ -19,14 +21,27 @@ public record CoursesAndSets(List<Course> Courses, List<QuizSummary> Quizzes)
 }
 
 /// <summary>A course as its card shows it: the colour, the title, what's in it.</summary>
-public class CourseItem(Course course, ICommand open)
+public class CourseItem(Course course, ICommand open) : ObservableObject
 {
-    public Course Course { get; } = course;
+    public Course Course { get; private set; } = course;
     public ICommand OpenCommand { get; } = open;
+
+    /// <summary>The same course as it is now; the card only changes when what it shows did.</summary>
+    public void Update(CourseItem now)
+    {
+        var before = (Title, Code, Course.Color, Details, Score, Generating);
+        Course = now.Course;
+        if (before == (Title, Code, Course.Color, Details, Score, Generating))
+            return;
+        _gradient = null;
+        OnPropertyChanged(string.Empty);
+    }
+
+    Brush? _gradient;
 
     public string Title => Course.Name;
     public string Code => Course.Code.Length > 0 ? Course.Code : Initials(Course.Name);
-    public Brush Gradient => CourseColors.Gradient(Course.Color);
+    public Brush Gradient => _gradient ??= CourseColors.Gradient(Course.Color);
     public Color Tint => CourseColors.Of(Course.Color).Text;
 
     public string Details
@@ -52,15 +67,29 @@ public class CourseItem(Course course, ICommand open)
 }
 
 /// <summary>A study set or exam as a row shows it: its name, where it's at, the last score.</summary>
-public class QuizItem(QuizSummary quiz, string? courseTitle, string? courseColor, ICommand open)
+public class QuizItem(QuizSummary quiz, string? courseTitle, string? courseColor, ICommand open) : ObservableObject
 {
-    public QuizSummary Quiz { get; } = quiz;
+    public QuizSummary Quiz { get; private set; } = quiz;
     public ICommand OpenCommand { get; } = open;
 
+    string? _color = courseColor;
+    Brush? _gradient;
+
+    /// <summary>The same set as it is now; the row only changes when what it shows did.</summary>
+    public void Update(QuizItem now)
+    {
+        var before = (Name, Glyph, CourseTitle, _color, Status, ProgressValue, Score);
+        if (_color != now._color)
+            _gradient = null;
+        (Quiz, CourseTitle, _color) = (now.Quiz, now.CourseTitle, now._color);
+        if (before != (Name, Glyph, CourseTitle, _color, Status, ProgressValue, Score))
+            OnPropertyChanged(string.Empty);
+    }
+
     public string Name => Quiz.Name;
-    public string? CourseTitle { get; } = courseTitle;
+    public string? CourseTitle { get; private set; } = courseTitle;
     public bool HasCourse => CourseTitle != null;
-    public Brush Gradient => CourseColors.Gradient(courseColor);
+    public Brush Gradient => _gradient ??= CourseColors.Gradient(_color);
     public string Glyph => Quiz.IsExam ? "quiz" : "folder_open";
 
     public bool IsReady => Quiz.GenerationStatus == GenerationStatus.Success;
@@ -70,7 +99,7 @@ public class QuizItem(QuizSummary quiz, string? courseTitle, string? courseColor
 
     public string Status => Quiz.GenerationStatus switch
     {
-        GenerationStatus.Success => Quiz.Questions.Count == 1 ? "1 question" : $"{Quiz.Questions.Count} questions",
+        GenerationStatus.Success => Quiz.Count == 1 ? "1 question" : $"{Quiz.Count} questions",
         GenerationStatus.Queued => "Waiting to generate…",
         GenerationStatus.Pending => Quiz.Progress is { } p ? $"Generating · {p.Percent}%" : "Generating…",
         GenerationStatus.Failed => "Generation failed",
@@ -95,10 +124,18 @@ public class QuizItem(QuizSummary quiz, string? courseTitle, string? courseColor
 }
 
 /// <summary>A course file, under its folder on the Files tab.</summary>
-public class FileItem(CourseFile file, ICommand menu)
+public class FileItem(CourseFile file, ICommand menu) : ObservableObject
 {
-    public CourseFile File { get; } = file;
+    public CourseFile File { get; private set; } = file;
     public ICommand MenuCommand { get; } = menu;
+
+    public void Update(FileItem now)
+    {
+        var before = (Name, Details, Glyph);
+        File = now.File;
+        if (before != (Name, Details, Glyph))
+            OnPropertyChanged(string.Empty);
+    }
 
     public string Name => File.Name;
     public string Details => $"{FormatBytes(File.Size)} · {File.UploadedAt.ToLocalTime():d MMM yyyy}";
@@ -119,16 +156,39 @@ public class FileItem(CourseFile file, ICommand menu)
     };
 }
 
-/// <summary>A folder of course files (each folder with files gets its own study set), or the files in no folder.</summary>
-public class FolderGroup(string name, int? folderId, IReadOnlyList<FileItem> files, ICommand? menu)
+/// <summary>
+/// A folder of course files (each folder with files gets its own study set), or the files in no folder. Its rows come with
+/// <see cref="Fill"/>, some at a time.
+/// </summary>
+public class FolderGroup(string name, int? folderId, IReadOnlyList<FileItem> files, ICommand? menu) : ObservableObject
 {
-    public string Name { get; } = name;
+    IReadOnlyList<FileItem> _files = files;
+
+    public string Name { get; private set; } = name;
     public int? FolderId { get; } = folderId;
-    public IReadOnlyList<FileItem> Files { get; } = files;
+    public ObservableCollection<FileItem> Files { get; } = [];
     public ICommand? MenuCommand { get; } = menu;
     public bool HasMenu => MenuCommand != null;
-    public string Count => Files.Count == 1 ? "1 file" : $"{Files.Count} files";
-    public bool IsEmpty => Files.Count == 0;
+    public string Count => _files.Count == 1 ? "1 file" : $"{_files.Count} files";
+    public bool IsEmpty => _files.Count == 0;
+
+    public void Update(FolderGroup now)
+    {
+        var before = (Name, Count);
+        (Name, _files) = (now.Name, now._files);
+        if (before != (Name, Count))
+            OnPropertyChanged(string.Empty);
+    }
+
+    /// <summary>Brings the rows up to date, adding at most <paramref name="most"/>; returns how many it added.</summary>
+    public int Fill(int most)
+    {
+        var had = Files.Count;
+        Files.Show(_files.Take(had + most).ToList(), f => f.File.Id, (old, now) => old.Update(now));
+        return Math.Max(0, Files.Count - had);
+    }
+
+    public bool IsFilled => Files.Count == _files.Count;
 }
 
 /// <summary>A study mode's tile on a set's page: its colours, and why it can't run yet if it can't.</summary>
@@ -145,11 +205,11 @@ public class ModeItem(ModeInfo info, string? unavailable, ICommand open)
 }
 
 /// <summary>A study set to tick for a new exam.</summary>
-public partial class PickItem(QuizSummary quiz) : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
+public partial class PickItem(QuizSummary quiz) : ObservableObject
 {
     public QuizSummary Quiz { get; } = quiz;
     public string Name => Quiz.Name;
 
-    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
+    [ObservableProperty]
     public partial bool IsPicked { get; set; } = true;
 }

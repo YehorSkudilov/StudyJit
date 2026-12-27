@@ -14,11 +14,12 @@ export type Admin = import("@/kit").Admin<AdminApi>;
 /** The screen's admin, with StudyJit's own calls. */
 export const useAdmin = () => useKitAdmin<AdminApi>();
 
-/** The user's labels: roles, disabled or locked out, unverified, Pro. */
+/** The user's labels: roles, disabled, deactivated or locked out, unverified, Pro. */
 export function Badges({ user }: { user: UserRow }) {
   const badges: [string, string][] = [];
   for (const role of user.roles ?? []) badges.push([role, s.badgeAccent]);
   if (user.status === "Disabled") badges.push(["Disabled", s.badgeDanger]);
+  else if (user.status === "Deactivated") badges.push(["Deactivated", s.badgeWarning]);
   else if (user.status === "Locked") badges.push(["Locked out", s.badgeWarning]);
   if (!user.emailVerified) badges.push(["Unverified", s.badgeWarning]);
   if (user.pro) badges.push(["Pro", s.badgeSuccess]);

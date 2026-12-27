@@ -178,12 +178,13 @@ export default function ExamAnswers({ quiz, onExit }: { quiz: StudyQuiz; onExit:
               readOnly={!!grade || marking}
               spellCheck={!isCode}
               rows={isCode ? 12 : 7}
+              aria-label="Your answer"
               placeholder={isCode ? "fun example() {\n    // your code\n}" : "Write your answer as you would in the exam…"}
               className={`input mt-5 resize-y leading-relaxed ${isCode ? "font-mono text-sm" : ""} ${grade ? "opacity-80" : ""}`}
               autoFocus
             />
 
-            {error && <p className="mt-3 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
+            {error && <p role="alert" className="mt-3 text-sm text-rose-600 dark:text-rose-400">{error}</p>}
 
             {!grade && (
               <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -200,7 +201,7 @@ export default function ExamAnswers({ quiz, onExit }: { quiz: StudyQuiz; onExit:
           </div>
 
           {grade && style && (
-            <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className={`card border p-6 sm:p-8 ${style.bg}`}>
+            <motion.div role="status" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} className={`card border p-6 sm:p-8 ${style.bg}`}>
               <div className="flex items-center gap-5">
                 <ScoreRing percent={grade.score} size={84} stroke={8} />
                 <div className="min-w-0">
@@ -226,7 +227,7 @@ export default function ExamAnswers({ quiz, onExit }: { quiz: StudyQuiz; onExit:
                 </ul>
               )}
 
-              <button onClick={() => setShowModel((v) => !v)} className="mt-5 flex items-center gap-1.5 text-sm font-bold text-brand">
+              <button onClick={() => setShowModel((v) => !v)} aria-expanded={showModel} className="mt-5 flex items-center gap-1.5 text-sm font-bold text-brand">
                 <ChevronDown className={`w-4 h-4 transition ${showModel ? "rotate-180" : ""}`} />
                 {showModel ? "Hide" : "Show"} model answer
               </button>

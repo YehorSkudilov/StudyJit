@@ -18,7 +18,7 @@ public partial class SignInPage : ContentPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
-        await ((SignInViewModel)BindingContext).OnAppearingAsync();
+        await ((SignInViewModel)BindingContext).AppearAsync();
     }
 
     // Signing in is the only way on.

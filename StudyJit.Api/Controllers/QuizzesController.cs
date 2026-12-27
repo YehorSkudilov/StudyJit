@@ -38,8 +38,13 @@ public record QuizSummary(
     List<QuestionDto> Questions,
     string Kind,
     [property: JsonPropertyName("source_ids")] List<int> SourceIds,
+    /// <summary>How many questions it has, also when they're left out.</summary>
+    [property: JsonPropertyName("question_count")] int QuestionCount,
+    /// <summary>Changes whenever the questions, the guide or the cheat sheet are written again, so a saved copy can be told from an old one.</summary>
+    string Version,
     /// <summary>How far the generation running now has got; null when none is.</summary>
-    GenerationProgressDto? Progress = null);
+    GenerationProgressDto? Progress = null,
+    [property: JsonPropertyName("queue_number")] int? QueueNumber = null);
 
 public record QuizDetail(
     int Id,
@@ -117,18 +122,33 @@ public record RemoveQuizFileRequest(
 public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider clock, GenerationProgress progress) : ApiControllerBase
 {
     public const int MaxQuestions = 50;
+    public const int MaxQuizzes = 2000;
+    const int MaxName = 255;
+    /// <summary>Longest prompt or description, in characters: they go into every AI request.</summary>
+    public const int MaxPrompt = 20_000;
+
+    ObjectResult? TooLong(string? name, string? description, string? prompt) =>
+        name?.Trim().Length > MaxName ? BadRequestError($"Keep the name under {MaxName} characters.")
+        : description?.Length > MaxPrompt || prompt?.Length > MaxPrompt ? BadRequestError($"Keep the description and the prompt under {MaxPrompt:N0} characters.")
+        : null;
 
     /// <summary>
     /// The quizzes in a folder ("root" or empty for the top), or with course={id} a course's quizzes, or with
-    /// course=all every quiz; newest first, with their questions.
+    /// course=all every quiz, or with ids=1,2 just those; newest first. questions=false leaves their questions out (question_count
+    /// has how many there are): lists and checks on what's generating need no more, and the questions are most of the answer.
     /// </summary>
     [HttpGet("getAll")]
     [ProducesResponseType<List<QuizSummary>>(StatusCodes.Status200OK)]
-    public async Task<IActionResult> List(string? folder, string? course)
+    public async Task<IActionResult> List(string? folder, string? course, CancellationToken ct, string? ids = null, bool questions = true)
     {
         var userId = me.Id;
-        var query = db.Quizzes.AsNoTracking().Include(q => q.Questions).Where(q => q.UserId == userId);
-        if (course == "all") { }
+        var query = db.Quizzes.Where(q => q.UserId == userId);
+        if (ids != null)
+        {
+            var asked = ids.Split(',').Select(id => int.TryParse(id, out var n) ? n : 0).ToList();
+            query = query.Where(q => asked.Contains(q.Id));
+        }
+        else if (course == "all") { }
         else if (int.TryParse(course, out var courseId))
             query = query.Where(q => q.CourseId == courseId);
         else
@@ -136,21 +156,35 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
             var folderId = FoldersController.ParseFolder(folder);
             query = query.Where(q => q.FolderId == folderId);
         }
-        var quizzes = await query.OrderByDescending(q => q.Id).ToListAsync();
-        return Ok(quizzes.Select(q => Summary(q) with { Progress = progress.Get(q.Id) }));
+        var rows = await query.OrderByDescending(q => q.Id).Select(q => new
+        {
+            q.Id, q.Name, q.Description, q.GenerationStatus, q.NumQuestions, q.FolderId, q.CourseId, q.LastScore, q.Kind, q.SourceQuizIds,
+            Count = q.Questions.Count, Last = q.Questions.Max(x => (int?)x.Id),
+            q.QueueNumber, Guide = (q.Summary ?? "").Length, Sheet = (q.CheatSheet ?? "").Length,
+        }).ToListAsync(ct);
+        var written = questions
+            ? (await query.SelectMany(q => q.Questions, (_, x) => new { x.QuizId, Question = new QuestionDto(x.Id, x.Question, x.Options, x.CorrectAnswer, x.Explanation) })
+                .ToListAsync(ct)).ToLookup(x => x.QuizId, x => x.Question)
+            : null;
+        return Ok(rows.Select(q => new QuizSummary(q.Id, q.Name, q.Description, q.GenerationStatus, q.NumQuestions, q.FolderId, q.CourseId, q.LastScore,
+            written == null ? [] : [.. written[q.Id].OrderBy(x => x.Id)], q.Kind, q.SourceQuizIds, q.Count, VersionOf(q.Count, q.Last, q.Guide, q.Sheet), progress.Get(q.Id), q.QueueNumber)));
     }
 
+    static string VersionOf(int count, int? last, int guide, int sheet) => $"{count}-{last ?? 0}-{guide}-{sheet}";
+
     public static QuizSummary Summary(Quiz q) =>
-        new(q.Id, q.Name, q.Description, q.GenerationStatus, q.NumQuestions, q.FolderId, q.CourseId, q.LastScore, Questions(q), q.Kind, q.SourceQuizIds);
+        new(q.Id, q.Name, q.Description, q.GenerationStatus, q.NumQuestions, q.FolderId, q.CourseId, q.LastScore, Questions(q), q.Kind, q.SourceQuizIds,
+            q.Questions.Count, VersionOf(q.Questions.Count, q.Questions.Count == 0 ? null : q.Questions.Max(x => x.Id),
+                q.Summary?.Length ?? 0, q.CheatSheet?.Length ?? 0), QueueNumber: q.QueueNumber);
 
     [HttpGet("get/{id:int}")]
     [ProducesResponseType<QuizDetail>(StatusCodes.Status200OK)]
-    public async Task<IActionResult> Get(int id)
+    public async Task<IActionResult> Get(int id, CancellationToken ct)
     {
         var userId = me.Id;
         var q = await db.Quizzes.AsNoTracking().Include(x => x.Questions).Include(x => x.Terms)
             .Include(x => x.Statements).Include(x => x.ShortAnswers).Include(x => x.WrittenAnswers).AsSplitQuery()
-            .FirstOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+            .FirstOrDefaultAsync(x => x.Id == id && x.UserId == userId, ct);
         if (q == null)
             return NotFoundError("Quiz not found.");
         return Ok(new QuizDetail(q.Id, q.Name, q.Description, q.Prompt, q.NumQuestions, q.GenerationStatus, q.LastScore, q.QueueNumber,
@@ -158,14 +192,15 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
             q.Statements.OrderBy(x => x.Id).Select(x => new StatementDto(x.Id, x.Statement, x.IsTrue, x.Explanation)).ToList(),
             q.ShortAnswers.OrderBy(x => x.Id).Select(x => new ShortAnswerDto(x.Id, x.Question, x.Answer, x.Alternatives, x.Explanation)).ToList(),
             q.WrittenAnswers.OrderBy(x => x.Id).Select(x => new WrittenAnswerDto(x.Id, x.Question, x.Kind, x.ModelAnswer, x.KeyPoints)).ToList(),
-            progress.Get(q.Id), await Slides(q, HttpContext.RequestAborted), q.CheatSheetSize, q.CheatSheetHandwritten, q.CheatSheetOrder, q.CheatSheetSections,
+            progress.Get(q.Id), await Slides(q, ct), q.CheatSheetSize, q.CheatSheetHandwritten, q.CheatSheetOrder, q.CheatSheetSections,
             q.GenerationStatus is GenerationStatus.Queued or GenerationStatus.Pending ? q.QueuedParts : []));
     }
 
     async Task<List<SlideDeckDto>> Slides(Quiz quiz, CancellationToken ct)
     {
         var sources = quiz.Kind == QuizKind.Exam && quiz.SourceQuizIds.Count > 0
-            ? await db.Quizzes.AsNoTracking().Where(q => quiz.SourceQuizIds.Contains(q.Id) && q.UserId == quiz.UserId).ToListAsync(ct)
+            ? await db.Quizzes.Where(q => quiz.SourceQuizIds.Contains(q.Id) && q.UserId == quiz.UserId)
+                .Select(q => new Quiz { Id = q.Id, FolderId = q.FolderId }).ToListAsync(ct)
             : [];
         var decks = new List<SlideDeckDto>();
         foreach (var file in await QuizGenerator.FilesOfAsync(db, quiz, sources, ct))
@@ -184,6 +219,10 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
         var name = request.Name?.Trim();
         if (string.IsNullOrEmpty(name))
             return BadRequestError("Quiz name is required.");
+        if (TooLong(name, request.Description, request.Prompt) is { } refused)
+            return refused;
+        if (await db.Quizzes.CountAsync(q => q.UserId == me.Id) >= MaxQuizzes)
+            return BadRequestError($"You can have up to {MaxQuizzes:N0} study sets. Delete some first.");
         if (request.FolderId != null && !await OwnsQuizFolder(request.FolderId.Value))
             return NotFoundError("Folder not found.");
         if (request.CourseId != null && !await CoursesController.Owns(db, me.Id, request.CourseId.Value))
@@ -213,6 +252,9 @@ public class QuizzesController(ApiDbContext db, ICurrentUser me, TimeProvider cl
         var quiz = await FindQuiz(request.Id);
         if (quiz == null)
             return NotFoundError("Quiz not found.");
+        // One from before there was a limit can be saved again as it is.
+        if (TooLong(request.Name, request.Description == quiz.Description ? null : request.Description, request.Prompt == quiz.Prompt ? null : request.Prompt) is { } refused)
+            return refused;
 
         if (request.Name != null)
         {

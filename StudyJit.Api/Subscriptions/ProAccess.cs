@@ -58,14 +58,24 @@ public class ProAccess(ApiDbContext db, ServerSettings settings, AdRewards rewar
     {
         if (await HasProAsync(userId, ct))
             return true;
-        if (await FreeLeftAsync(userId, ct) > 0)
+        // Counted and taken under the user's lock, so requests sent at once can't all take the last free one.
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
-            db.GenerationUses.Add(new GenerationUse { UserId = userId, At = time.GetUtcNow() });
-            await db.SaveChangesAsync(ct);
-            return true;
+            await LockUserAsync(db, userId, ct);
+            if (await FreeLeftAsync(userId, ct) > 0)
+            {
+                db.GenerationUses.Add(new GenerationUse { UserId = userId, At = time.GetUtcNow() });
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return true;
+            }
         }
         return await rewards.TryUseAsync(userId, ct) != null;
     }
+
+    /// <summary>One at a time for this user, until the transaction ends.</summary>
+    public static Task LockUserAsync(ApiDbContext db, string userId, CancellationToken ct) =>
+        db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtextextended({userId}, 0))", ct);
 
     /// <summary>What a 402 says when a free user has used up their generations.</summary>
     public const string ProRequiredMessage =

@@ -38,6 +38,7 @@ public class TrueFalseMode : ModeView
 
     void Begin()
     {
+        Stop();
         _points = _combo = _right = _wrong = 0;
         _over = false;
         _misses.Clear();
@@ -111,7 +112,7 @@ public class TrueFalseMode : ModeView
 
     void Finish()
     {
-        if (_over)
+        if (_over || IsClosed)
             return;
         _over = true;
         Stop();

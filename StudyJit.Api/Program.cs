@@ -1,11 +1,14 @@
+using System.IO.Compression;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
+using AppSkeleton.Server.Accounts;
 using AppSkeleton.Server.Admin;
 using AppSkeleton.Server.Auth;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StudyJit.Api;
@@ -110,26 +113,48 @@ builder.Services.AddRateLimiter(o =>
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     // Open endpoints (the app's error reports): a few a second at most per address.
     o.AddPolicy(RateLimits.Public, ctx => RateLimitPartition.GetTokenBucketLimiter(
-        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        RateLimits.AddressOf(ctx),
         _ => new TokenBucketRateLimiterOptions { TokenLimit = 20, TokensPerPeriod = 60, ReplenishmentPeriod = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     o.AddPolicy(RateLimits.Auth, ctx => RateLimitPartition.GetFixedWindowLimiter(
-        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        RateLimits.AddressOf(ctx),
         _ => new FixedWindowRateLimiterOptions { PermitLimit = authPerMinute, Window = TimeSpan.FromMinutes(1) }));
-    // Each generation is a paid OpenAI call (a bulk regenerate counts once).
+    // Renewing and ending sessions: a refresh token can't be guessed, and a whole school can be behind one address.
+    o.AddPolicy(RateLimits.Session, ctx => RateLimitPartition.GetFixedWindowLimiter(
+        RateLimits.AddressOf(ctx),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1) }));
+    // Changes to the signed-in user's own account, and purchases: per user, not shared with everyone at their address.
+    o.AddPolicy(RateLimits.Account, ctx => RateLimitPartition.GetFixedWindowLimiter(
+        RateLimits.CallerOf(ctx),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 15, Window = TimeSpan.FromMinutes(1) }));
+    // Files go up 5 MB at a time, each small one in a request of its own.
+    o.AddPolicy(RateLimits.Upload, ctx => RateLimitPartition.GetTokenBucketLimiter(
+        RateLimits.CallerOf(ctx),
+        _ => new TokenBucketRateLimiterOptions { TokenLimit = 600, TokensPerPeriod = 300, ReplenishmentPeriod = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    // Each zip is a copy of the files on the server's disk until it's sent.
+    o.AddPolicy(RateLimits.Zip, ctx => RateLimitPartition.GetConcurrencyLimiter(
+        RateLimits.CallerOf(ctx), _ => new ConcurrencyLimiterOptions { PermitLimit = 1, QueueLimit = 1 }));
+    // Each generation is a paid OpenAI call (a bulk regenerate counts once here; Attempts.TryGenerate counts every set).
     o.AddPolicy(RateLimits.Generate, ctx => RateLimitPartition.GetTokenBucketLimiter(
-        ctx.User.FindFirst("sub")?.Value ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        RateLimits.CallerOf(ctx),
         _ => new TokenBucketRateLimiterOptions { TokenLimit = 30, TokensPerPeriod = 30, ReplenishmentPeriod = TimeSpan.FromHours(1) }));
     // The small AI helpers (reading a course list, sorting files) are cheap; they get their own, larger allowance.
     o.AddPolicy(RateLimits.Assist, ctx => RateLimitPartition.GetTokenBucketLimiter(
-        ctx.User.FindFirst("sub")?.Value ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        RateLimits.CallerOf(ctx),
         _ => new TokenBucketRateLimiterOptions { TokenLimit = 60, TokensPerPeriod = 60, ReplenishmentPeriod = TimeSpan.FromHours(1) }));
     // Marking a written answer is a small AI call, made once per answer while studying.
     o.AddPolicy(RateLimits.Grade, ctx => RateLimitPartition.GetTokenBucketLimiter(
-        ctx.User.FindFirst("sub")?.Value ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        RateLimits.CallerOf(ctx),
         _ => new TokenBucketRateLimiterOptions { TokenLimit = 150, TokensPerPeriod = 150, ReplenishmentPeriod = TimeSpan.FromHours(1) }));
 });
 
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddHostedService<ExpiredTokenCleaner>();
+builder.Services.AddSingleton<Attempts>();
+// Accounts nobody uses are deactivated until their owner is back (Auth/AccountActivity.cs).
+builder.Services.AddSingleton<RecentlyUsedAccounts>();
+builder.Services.AddSingleton(sp => new ReactivationTickets(System.Text.Encoding.UTF8.GetBytes(jwt.SigningKey), sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddScoped<AccountActivity>();
+builder.Services.AddHostedService<InactiveAccountsJob>();
 // Settings admins change while the server runs (web admin › Settings): sign-up, StudyJit Pro and the ads.
 builder.Services.AddScoped<ServerSettings>();
 
@@ -159,7 +184,7 @@ builder.Services.AddSingleton(builder.Configuration.GetSection("Storage").Get<St
 builder.Services.AddSingleton<FileStorage>();
 builder.Services.AddSingleton<YouTubeDownloader>();
 
-// Quiz generation with OpenAI, one quiz at a time (see Quizzes/).
+// Quiz generation with OpenAI, a few quizzes at a time (see Quizzes/).
 var openAi = builder.Configuration.GetSection("OpenAI").Get<OpenAiOptions>() ?? new OpenAiOptions();
 builder.Services.AddSingleton(openAi);
 builder.Services.AddHttpClient<OpenAiQuizClient>(c => c.Timeout = TimeSpan.FromSeconds(openAi.TimeoutSeconds));
@@ -175,13 +200,21 @@ builder.Services.AddHostedService<QuizGenerationWorker>();
 // origin may call it.
 var corsOrigins = (builder.Configuration["Cors:AllowedOrigins"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
     .Select(o => o.TrimEnd('/')).ToArray();
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(corsOrigins).AllowAnyHeader().AllowAnyMethod()));
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(corsOrigins).AllowAnyHeader().AllowAnyMethod()
+    // How long until another emailed code: the sites count it down.
+    .WithExposedHeaders("Retry-After")));
+// Study sets are long, repetitive JSON: a fraction of the size compressed. Fast rather than small, as it's done on every
+// answer. A proxy that compresses leaves these as they are.
+builder.Services.AddResponseCompression(o => o.EnableForHttps = true);
+builder.Services.Configure<BrotliCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(o => o.Level = CompressionLevel.Fastest);
 builder.Services.AddProblemDetails();
 builder.Services.AddControllers(o =>
     {
         // Otherwise every non-nullable string becomes [Required], which rejects legitimately empty values.
         o.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true;
         o.MaxModelValidationErrors = 50;
+        o.Filters.Add<AccountDeactivatedFilter>();
     })
     .AddJsonOptions(o =>
     {
@@ -211,20 +244,44 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Databas
 await app.Services.GetRequiredService<AdminAccess>().EnsureRolesAsync();
 using (var scope = app.Services.CreateScope())
     await AdminBootstrapper.RunAsync(scope.ServiceProvider, app.Configuration);
+// Days without use count from the first start with this, once and for all.
+using (var scope = app.Services.CreateScope())
+    await scope.ServiceProvider.GetRequiredService<AccountActivity>().StartClockAsync();
 
 // A request's unhandled exception: filed under Bugs (ServerErrors), then the usual 500 problem response.
 app.UseExceptionHandler();
+// What browsers may do with a response opened as a page: nothing (files are only ever downloads). Swagger UI is one.
+app.Use((context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        var headers = context.Response.Headers;
+        headers.XContentTypeOptions = "nosniff";
+        headers.XFrameOptions = "DENY";
+        headers["Referrer-Policy"] = "no-referrer";
+        if (!context.Request.Path.StartsWithSegments("/swagger"))
+            headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'";
+        return Task.CompletedTask;
+    });
+    return next(context);
+});
 // Times every request for the admin web's Stats screen.
 app.UseAdminServer();
 if (!app.Environment.IsDevelopment())
     app.UseHsts();
 
 app.UseHttpsRedirection();
+// Not where tokens and codes go back: what's sent and what's secret don't belong in one compressed answer. (YouTube
+// progress, an event stream, isn't a type that's compressed.)
+app.UseWhen(ctx => !ctx.Request.Path.StartsWithSegments("/api/auth") && !ctx.Request.Path.StartsWithSegments("/api/account")
+    && !ctx.Request.Path.StartsWithSegments("/api/users") && !ctx.Request.Path.StartsWithSegments("/api/ads"), branch => branch.UseResponseCompression());
 app.UseSwaggerWithAuth();
 app.UseCors();
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
+// Notes that the account is used, and stops one that was deactivated meanwhile.
+app.UseMiddleware<AccountUseMiddleware>();
 app.MapControllers();
 app.MapGet("/health", () => Results.Ok()).AllowAnonymous();
 
@@ -235,10 +292,36 @@ namespace StudyJit.Api
     public static class RateLimits
     {
         public const string Auth = "auth";
+        public const string Session = "session";
+        public const string Account = "account";
+        public const string Upload = "upload";
+        public const string Zip = "zip";
         public const string Public = "public";
         public const string Generate = "generate";
         public const string Assist = "assist";
         public const string Grade = "grade";
+
+        /// <summary>The signed-in user, else the address.</summary>
+        public static string CallerOf(HttpContext ctx) => ctx.User.FindFirst("sub")?.Value ?? AddressOf(ctx);
+
+        /// <summary>
+        /// Who's calling, by address. An IPv6 connection gets a whole /64 to itself (2^64 addresses), so that counts as one
+        /// caller; else a new address for each request would never reach a limit.
+        /// </summary>
+        public static string AddressOf(HttpContext ctx) => AddressOf(ctx.Connection.RemoteIpAddress);
+
+        internal static string AddressOf(System.Net.IPAddress? ip)
+        {
+            if (ip == null)
+                return "unknown";
+            if (ip.IsIPv4MappedToIPv6)
+                ip = ip.MapToIPv4();
+            if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return ip.ToString();
+            var bytes = ip.GetAddressBytes();
+            Array.Clear(bytes, 8, 8);
+            return new System.Net.IPAddress(bytes) + "/64";
+        }
     }
 
     /// <summary>Reads an int? from a number, a numeric string, or null; any other string ("root", "") reads as null.</summary>

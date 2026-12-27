@@ -99,8 +99,14 @@ export type StudyMode = "learn" | "flashcards" | "practice" | "test" | "match" |
 
 export async function loadQuiz(id: number): Promise<StudyQuiz> {
   const [res] = await Promise.all([apiFetch(`/api/items/quizzes/get/${id}`), loadProgress(id)]);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error || "Couldn't load this study set.");
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(data?.error || "Couldn't load this study set.");
+  return studyQuiz(data);
+}
+
+/** GET /api/items/quizzes/get/{id}'s answer as the study modes use it. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function studyQuiz(data: any): StudyQuiz {
   return {
     id: data.id,
     name: data.name,
@@ -138,19 +144,27 @@ export async function loadQuiz(id: number): Promise<StudyQuiz> {
 export function useStudyQuiz(key: string) {
   const [quiz, setQuiz] = useState<StudyQuiz | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     const id = Number(key);
-    if (Number.isNaN(id)) return;
+    if (Number.isNaN(id)) {
+      setError("That study set doesn't exist.");
+      return;
+    }
     let live = true;
     loadQuiz(id).then(
       (q) => live && setQuiz(q),
-      (e) => live && setError((e as Error).message)
+      (e) => live && setError(e instanceof TypeError ? "Couldn't reach the server. Check your connection." : (e as Error).message)
     );
     return () => {
       live = false;
     };
-  }, [key]);
-  return { quiz, error };
+  }, [key, tries]);
+  const retry = () => {
+    setError(null);
+    setTries((n) => n + 1);
+  };
+  return { quiz, error, retry };
 }
 
 /** Records a percentage as the quiz's last score (what the learning space shows). */

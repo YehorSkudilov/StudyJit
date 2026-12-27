@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Check, Flame, Play, Timer, Trophy, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pickFrom, readBest, recordAnswer, recordBest, statementItem, statementKey, type Item, type StudyQuiz } from "@/lib/study";
+import { keyTaken } from "@/lib/hooks";
 import Confetti from "@/components/ui/Confetti";
 import Results from "./Results";
 import StudyShell, { ShellStat } from "./StudyShell";
@@ -84,6 +85,7 @@ export default function TrueFalse({ quiz, onExit }: { quiz: StudyQuiz; onExit: (
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (keyTaken(e) || e.repeat) return;
       if (e.key === "ArrowLeft" || e.key === "t") answer(true);
       if (e.key === "ArrowRight" || e.key === "f") answer(false);
     };
@@ -178,7 +180,7 @@ export default function TrueFalse({ quiz, onExit }: { quiz: StudyQuiz; onExit: (
               }`}
             >
               <p className="text-xs font-bold uppercase tracking-wider text-muted">{current.prompt}</p>
-              <p className="mt-3 text-2xl sm:text-3xl font-extrabold leading-snug">{current.statement}</p>
+              <p className="mt-3 text-xl sm:text-3xl font-extrabold leading-snug break-words">{current.statement}</p>
             </motion.div>
           )}
         </AnimatePresence>

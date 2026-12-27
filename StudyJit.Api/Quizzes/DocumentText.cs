@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Xml.Linq;
+using System.Xml;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
@@ -16,6 +16,13 @@ public static partial class DocumentText
 {
     /// <summary>Less text than this per page means the pages are pictures (e.g. scanned), which only OpenAI can read.</summary>
     const int MinCharsPerPage = 40;
+
+    // Files come from anyone: a few MB can unpack to gigabytes, or take hours to lay out. Past these a file isn't read here.
+    const long MaxFileBytes = 100 * 1024 * 1024;
+    const long MaxXmlChars = 60 * 1024 * 1024;
+    /// <summary>More text than a request takes anyway (see QuizGenerator).</summary>
+    const int MaxChars = 2_000_000;
+    static readonly TimeSpan MaxWork = TimeSpan.FromMinutes(2);
 
     public static string? Read(string path)
     {
@@ -39,45 +46,32 @@ public static partial class DocumentText
 
     static string? Pdf(string path)
     {
+        if (new FileInfo(path).Length > MaxFileBytes)
+            return null;
         using var pdf = PdfDocument.Open(path);
         var text = new StringBuilder();
+        var work = System.Diagnostics.Stopwatch.StartNew();
         foreach (var page in pdf.GetPages())
         {
             var content = ContentOrderTextExtractor.GetText(page).Trim();
             if (content.Length > 0)
                 text.AppendLine($"[Page {page.Number}]").AppendLine(content).AppendLine();
+            if (text.Length > MaxChars || work.Elapsed > MaxWork)
+                return null;
         }
         return text.Length < pdf.NumberOfPages * MinCharsPerPage ? null : text.ToString();
     }
 
-    static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const string A = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
     static string? Docx(string path)
     {
         using var zip = ZipFile.OpenRead(path);
-        var entry = zip.GetEntry("word/document.xml");
-        if (entry == null)
+        if (zip.GetEntry("word/document.xml") is not { } entry)
             return null;
-        using var stream = entry.Open();
-        var body = XDocument.Load(stream);
-        var text = new StringBuilder();
-        foreach (var paragraph in body.Descendants(W + "p"))
-        {
-            var line = new StringBuilder();
-            foreach (var node in paragraph.Descendants())
-            {
-                if (node.Name == W + "t")
-                    line.Append(node.Value);
-                else if (node.Name == W + "tab")
-                    line.Append('\t');
-                else if (node.Name == W + "br" || node.Name == W + "cr")
-                    line.AppendLine();
-            }
-            // Table cells come out one per line, which reads fine.
-            text.AppendLine(line.ToString());
-        }
-        return text.ToString();
+        // Table cells come out one per line, which reads fine.
+        return string.Join("\n", Paragraphs(entry, W, new Budget()));
     }
 
     /// <summary>Each slide's text in order, then its speaker notes, which often say what the slide only hints at.</summary>
@@ -87,13 +81,14 @@ public static partial class DocumentText
         var slides = zip.Entries.Select(e => (Entry: e, Match: SlideName().Match(e.FullName)))
             .Where(x => x.Match.Success).OrderBy(x => int.Parse(x.Match.Groups[1].Value)).ToList();
         var text = new StringBuilder();
+        var budget = new Budget();
         foreach (var (entry, match) in slides)
         {
             var number = match.Groups[1].Value;
-            var slide = Paragraphs(entry);
+            var slide = Lines(entry, budget);
             var notes = zip.GetEntry($"ppt/notesSlides/notesSlide{number}.xml") is { } n
                 // Notes pages repeat the slide number as a lone digit; drop it.
-                ? Paragraphs(n).Where(l => l != number).ToList()
+                ? Lines(n, budget).Where(l => l != number).ToList()
                 : [];
             if (slide.Count == 0 && notes.Count == 0)
                 continue;
@@ -107,12 +102,67 @@ public static partial class DocumentText
         return text.ToString();
     }
 
-    static List<string> Paragraphs(ZipArchiveEntry entry)
+    static List<string> Lines(ZipArchiveEntry entry, Budget budget) =>
+        [.. Paragraphs(entry, A, budget).Select(l => l.Trim()).Where(l => l.Length > 0)];
+
+    /// <summary>What's left of a document's allowance: a small zip can hold any amount of XML.</summary>
+    sealed class Budget
     {
+        public long Xml = MaxXmlChars;
+        public int Text = MaxChars;
+    }
+
+    /// <summary>
+    /// The paragraphs of a Word document or a slide, read as they stream past rather than as a whole tree in memory. Throws
+    /// once the document's <paramref name="budget"/> is used up.
+    /// </summary>
+    static List<string> Paragraphs(ZipArchiveEntry entry, string ns, Budget budget)
+    {
+        var paragraphs = new List<string>();
+        var line = new StringBuilder();
+        var inText = false;
         using var stream = entry.Open();
-        return XDocument.Load(stream).Descendants(A + "p")
-            .Select(p => string.Concat(p.Descendants(A + "t").Select(t => t.Value)).Trim())
-            .Where(l => l.Length > 0).ToList();
+        using var xml = XmlReader.Create(stream, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = Math.Max(1, budget.Xml),
+            IgnoreComments = true, IgnoreProcessingInstructions = true,
+        });
+        while (xml.Read())
+        {
+            if (xml.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
+            {
+                if (!inText)
+                    continue;
+                line.Append(xml.Value);
+                if ((budget.Text -= xml.Value.Length) < 0)
+                    throw new InvalidDataException("Too much text.");
+                continue;
+            }
+            if (xml.NodeType is not (XmlNodeType.Element or XmlNodeType.EndElement) || xml.NamespaceURI != ns)
+                continue;
+            var start = xml.NodeType == XmlNodeType.Element;
+            switch (xml.LocalName)
+            {
+                case "t":
+                    inText = start && !xml.IsEmptyElement;
+                    break;
+                case "tab" when start && ns == W:
+                    line.Append('\t');
+                    break;
+                case "br" or "cr" when start && ns == W:
+                    line.AppendLine();
+                    break;
+                case "p" when !start || xml.IsEmptyElement:
+                    paragraphs.Add(line.ToString());
+                    line.Clear();
+                    // Empty ones take memory too.
+                    if (--budget.Text < 0)
+                        throw new InvalidDataException("Too much text.");
+                    break;
+            }
+        }
+        budget.Xml -= entry.Length;
+        return paragraphs;
     }
 
     /// <summary>Collapses runs of spaces and blank lines, which PDFs and slides are full of.</summary>

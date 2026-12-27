@@ -7,18 +7,31 @@ import { GraduationCap, Plus, Sparkles } from "lucide-react";
 import CourseCard from "@/components/courses/CourseCard";
 import { ImportCoursesModal, NewCourseModal } from "@/components/courses/CourseModals";
 import EmptyState from "@/components/ui/EmptyState";
+import LoadError, { loadMessage } from "@/components/ui/LoadError";
+import { usePageTitle } from "@/lib/hooks";
+import { keep, lastShown } from "@/lib/kept";
 import { listCourses, type Course } from "@/lib/courses";
 
 /** Every course, filterable by term, with AI import and manual creation. */
 export default function CoursesPage() {
   const router = useRouter();
-  const [courses, setCourses] = useState<Course[] | null>(null);
+  const [courses, setCourses] = useState<Course[] | null>(() => lastShown<Course[]>("courses") ?? null);
   const [error, setError] = useState("");
   const [term, setTerm] = useState<string>("All");
   const [importing, setImporting] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  const load = () => listCourses().then(setCourses, (e) => setError(e.message));
+  usePageTitle("Courses");
+
+  const load = () =>
+    listCourses().then(
+      (list) => {
+        setCourses(list);
+        setError("");
+        keep("courses", list);
+      },
+      (e) => setError(loadMessage(e))
+    );
   useEffect(() => {
     load();
   }, []);
@@ -34,7 +47,7 @@ export default function CoursesPage() {
             <h1 className="text-3xl font-extrabold tracking-tight">Courses</h1>
             <p className="text-muted mt-1">Each course keeps its own study sets and files.</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button onClick={() => setImporting(true)} className="btn-primary">
               <Sparkles className="w-4 h-4" /> Import with AI
             </button>
@@ -49,13 +62,14 @@ export default function CoursesPage() {
             {terms.map((t) => (
               <button
                 key={t}
+                aria-pressed={term === t}
                 onClick={() => setTerm(t)}
                 className={`relative px-4 py-1.5 rounded-full text-sm font-semibold transition ${
                   term === t ? "text-white" : "bg-surface border border-stroke text-muted hover:text-foreground"
                 }`}
               >
                 {term === t && (
-                  <motion.span layoutId="term-pill" className="absolute inset-0 rounded-full bg-gradient-to-r from-brand to-brand-2" />
+                  <motion.span layoutId="term-pill" className="absolute inset-0 rounded-full bg-gradient-to-r from-btn to-btn-2" />
                 )}
                 <span className="relative">{t}</span>
               </button>
@@ -63,8 +77,9 @@ export default function CoursesPage() {
           </div>
         )}
 
-        {error && <p className="text-red-500">{error}</p>}
-        {courses === null ? (
+        {courses === null && error ? (
+          <LoadError message={error} onRetry={load} />
+        ) : courses === null ? (
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 6 }, (_, i) => (
               <div key={i} className="card overflow-hidden">

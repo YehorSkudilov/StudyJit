@@ -15,7 +15,7 @@ public partial class SetViewModel(ApiClient api, StudyData data, DialogService d
 {
     int _id;
     bool _loaded;
-    IDispatcherTimer? _poll;
+    string _status = "", _shownModes = "";
 
     public ObservableCollection<ModeItem> Modes { get; } = [];
 
@@ -50,7 +50,12 @@ public partial class SetViewModel(ApiClient api, StudyData data, DialogService d
     [NotifyPropertyChangedFor(nameof(IsNotReady))]
     public partial bool IsReady { get; set; }
 
-    public bool IsNotReady => !IsReady && !IsLoading;
+    /// <summary>There's a set to show (or to regenerate or delete): it isn't still loading, or gone.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNotReady))]
+    public partial bool IsLoaded { get; set; }
+
+    public bool IsNotReady => IsLoaded && !IsReady;
 
     [ObservableProperty]
     public partial bool IsRunning { get; set; }
@@ -64,25 +69,27 @@ public partial class SetViewModel(ApiClient api, StudyData data, DialogService d
     [ObservableProperty]
     public partial double Progress { get; set; }
 
-    protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        base.OnPropertyChanged(e);
-        if (e.PropertyName == nameof(IsLoading))
-            OnPropertyChanged(nameof(IsNotReady));
-    }
-
-    public override async Task OnAppearingAsync()
+    protected override async Task OnAppearingAsync()
     {
         if (_id == 0)
             return;
-        await LoadAsync(() => data.CachedQuiz(_id), () => data.QuizAsync(_id), Show, !_loaded);
+        await LoadCoreAsync();
     }
 
-    Task LoadCoreAsync() => LoadAsync(() => data.CachedQuiz(_id), () => data.QuizAsync(_id), Show, false);
+    Task LoadCoreAsync() => LoadAsync(() => data.CachedQuiz(_id), () => data.QuizAsync(_id), Show, !_loaded);
+
+    // While it's written: just how far it has got; the whole set (its content) only once that's changed.
+    async Task PollAsync()
+    {
+        if (await data.QuizStatusAsync(_id) is { } now && now.GenerationStatus == _status)
+            ShowStatus(now.GenerationStatus, now.QueueNumber, now.Progress);
+        else
+            await LoadCoreAsync();
+    }
 
     void Show(StudyQuiz quiz)
     {
-        _loaded = true;
+        _loaded = IsLoaded = true;
         Name = quiz.Name;
         Description = quiz.Description ?? "";
         Kind = quiz.Kind == "exam" ? "EXAM" : "STUDY SET";
@@ -95,28 +102,34 @@ public partial class SetViewModel(ApiClient api, StudyData data, DialogService d
             Count(quiz.ShortAnswers.Count, "short answer"), Count(quiz.WrittenAnswers.Count, "exam question"),
         }.Where(p => p != null));
 
-        (StatusTitle, StatusText) = quiz.GenerationStatus switch
+        ShowStatus(quiz.GenerationStatus, quiz.QueueNumber, quiz.Progress);
+
+        // Only when there's something else to choose from: the tiles aren't made again each time the page is back.
+        var modes = IsReady ? StudyModes.All.Select(m => (Mode: m, Unavailable: m.Unavailable(quiz))).ToList() : [];
+        var shown = string.Join('|', modes.Select(m => $"{m.Mode.Mode}:{m.Unavailable}"));
+        if (shown != _shownModes)
         {
-            GenerationStatus.Queued => ("Waiting its turn", quiz.QueueNumber is > 0 and var n ? $"Number {n} in the queue. It starts on its own." : "It starts on its own."),
-            GenerationStatus.Pending => ("The AI is writing it", StageText(quiz.Progress)),
+            _shownModes = shown;
+            Modes.Clear();
+            foreach (var (mode, unavailable) in modes)
+                Modes.Add(new(mode, unavailable, new AsyncRelayCommand(() => OpenModeAsync(mode, unavailable))));
+        }
+
+        PollWhile(IsRunning, TimeSpan.FromSeconds(3), PollAsync);
+    }
+
+    void ShowStatus(string status, int? queueNumber, GenerationProgressInfo? progress)
+    {
+        _status = status;
+        (StatusTitle, StatusText) = status switch
+        {
+            GenerationStatus.Queued => ("Waiting its turn", queueNumber is > 0 and var n ? $"Number {n} in the queue. It starts on its own." : "It starts on its own."),
+            GenerationStatus.Pending => ("The AI is writing it", StageText(progress)),
             GenerationStatus.Failed => ("Generation failed", "Something went wrong writing this set. Try regenerating it."),
             GenerationStatus.Success => ("", ""),
             _ => ("Not generated yet", "Add files to its folder, or regenerate it."),
         };
-        Progress = (quiz.Progress?.Percent ?? 0) / 100.0;
-
-        Modes.Clear();
-        if (IsReady)
-            foreach (var mode in StudyModes.All)
-            {
-                var unavailable = mode.Unavailable(quiz);
-                Modes.Add(new(mode, unavailable, new AsyncRelayCommand(() => OpenModeAsync(mode, unavailable))));
-            }
-
-        if (IsRunning)
-            StartPolling();
-        else
-            StopPolling();
+        Progress = (progress?.Percent ?? 0) / 100.0;
     }
 
     static string? Count(int n, string what) => n == 0 ? null : n == 1 ? $"1 {what}" : $"{n} {what}s";
@@ -137,24 +150,6 @@ public partial class SetViewModel(ApiClient api, StudyData data, DialogService d
         "saving" => "Saving",
         _ => "This takes a few minutes. You can leave this page.",
     };
-
-    void StartPolling()
-    {
-        if (_poll != null)
-            return;
-        _poll = Application.Current!.Dispatcher.CreateTimer();
-        _poll.Interval = TimeSpan.FromSeconds(3);
-        _poll.Tick += async (_, _) => await LoadCoreAsync();
-        _poll.Start();
-    }
-
-    void StopPolling()
-    {
-        _poll?.Stop();
-        _poll = null;
-    }
-
-    public override void OnDisappearing() => StopPolling();
 
     async Task OpenModeAsync(ModeInfo mode, string? unavailable)
     {

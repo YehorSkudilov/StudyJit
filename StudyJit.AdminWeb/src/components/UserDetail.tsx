@@ -2,6 +2,7 @@
 
 import { ProForever, SuperAdminRole, isForever, type UserDetail } from "@/lib/api";
 import * as f from "@/lib/format";
+import { AccountPauseActions, AccountPauseCallout } from "@/kit";
 import { ActionRow, Badges, Info, Status, StatusBadge, Tiles, useAct, useAdmin, useLoad } from "./ui";
 import s from "@/kit/admin.module.css";
 
@@ -19,7 +20,7 @@ export function UserDetailScreen({ id }: { id: string }) {
       <a href="#/users" className={s.small}>
         ← Users
       </a>
-      <Status busy={busy && !d} error={error} />
+      <Status busy={busy && !d} error={error} onRetry={reload} />
       {d && <Detail d={d} reload={reload} />}
     </div>
   );
@@ -89,6 +90,7 @@ function Detail({ d, reload }: { d: UserDetail; reload: () => void }) {
         </div>
       </div>
       <Badges user={u} />
+      <AccountPauseCallout user={u} reload={reload} canAct={canManage} />
 
       <h2 className={s.section}>Actions</h2>
       {note && (
@@ -131,6 +133,15 @@ function Detail({ d, reload }: { d: UserDetail; reload: () => void }) {
         </div>
       )}
 
+      {canManage && u.roles.length === 0 && (
+        <>
+          <h2 className={s.section}>When it isn&apos;t used</h2>
+          <div className={s.cardFlush}>
+            <AccountPauseActions user={u} reload={reload} />
+          </div>
+        </>
+      )}
+
       <h2 className={s.section}>StudyJit Pro</h2>
       <div className={s.cardFlush}>
         <div className={s.row}>
@@ -169,6 +180,9 @@ function Detail({ d, reload }: { d: UserDetail; reload: () => void }) {
           rows={[
             ["Joined", f.dateTime(u.createdAt)],
             ["Status", u.status],
+            ["Last used", u.lastUsedAt ? f.dateTime(u.lastUsedAt) : "Never"],
+            ...(u.deactivatedAt ? ([["Deactivated", f.dateTime(u.deactivatedAt)]] as [string, string][]) : []),
+            ...(u.keepActive ? ([["When not used", "Never deactivated"]] as [string, string][]) : []),
             ["Email", u.email],
             ["Signed-in devices", f.number(d.activeSessions)],
             ["Email verified", u.emailVerified ? "Yes" : "No"],

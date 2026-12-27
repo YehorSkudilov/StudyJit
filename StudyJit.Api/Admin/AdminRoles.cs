@@ -61,7 +61,7 @@ public static class AdminPermissions
         new(Dashboard, "dashboard", "See the dashboard", "Totals, sign-ups, study sets and the generation queue at a glance.", true),
 
         new(Users, "users", "See users", "The user list and each user's study sets, files and Pro.", true),
-        new(UsersManage, "users", "Manage users", "Make accounts, disable and enable them, and sign them out.", false),
+        new(UsersManage, "users", "Manage users", "Make accounts, disable, deactivate and enable them, and sign them out.", false),
         new(UsersPro, "users", "Give Pro", "Give StudyJit Pro without a store, or take it back.", false),
         new(UsersDelete, "users", "Delete accounts", "Delete an account and everything in it, for good.", false),
 
@@ -76,7 +76,7 @@ public static class AdminPermissions
         new(Logs, "logs", "See server logs", "The server's latest log lines: requests, warnings and errors.", true),
         new(Stats, "stats", "See server stats", "The server's CPU and memory, and each endpoint's requests, timing and errors.", true),
 
-        new(Settings, "settings", "See settings", "Sign-up, StudyJit Pro (subscriptions, what's free) and the ads.", true),
+        new(Settings, "settings", "See settings", "Sign-up, accounts nobody uses, StudyJit Pro (subscriptions, what's free) and the ads.", true),
         new(SettingsEdit, "settings", "Change settings", "Change the settings, or reset them.", false),
 
         new(AccessManage, "access", "Manage admin access", "Make and change roles, and give people a role (only a SuperAdmin can make or change a SuperAdmin).", false),
@@ -135,6 +135,9 @@ public sealed record AdminRoleInfo(string Name, bool FullAccess, IReadOnlySet<st
     };
 
     public bool Can(string permission) => FullAccess || Permissions.Contains(permission);
+
+    /// <summary>Allows everything <paramref name="other"/> does.</summary>
+    public bool Covers(AdminRoleInfo other) => FullAccess || (!other.FullAccess && other.Permissions.All(Permissions.Contains));
 
     /// <summary>Every permission it has, in the catalogue's order.</summary>
     public List<string> Effective() => [.. AdminPermissions.All.Select(p => p.Key).Where(Can)];
@@ -227,7 +230,7 @@ public class AdminAccess(IServiceScopeFactory scopes, IMemoryCache cache, TimePr
 /// <summary>
 /// Makes the accounts in Admin:BootstrapEmails (Admin__BootstrapEmails, comma-separated) SuperAdmins at startup, so
 /// there's someone to hand out the other roles. An account made after startup gets it on its first sign-in or session
-/// refresh (<see cref="TokenService.IssueAsync"/> asks <see cref="IsBootstrapEmail"/>), so no restart is needed.
+/// refresh with its email verified (<see cref="TokenService.IssueAsync"/> asks <see cref="IsBootstrapEmail"/>), so no restart is needed.
 /// Accounts that already have a role keep it, so a SuperAdmin can still change it from the web admin. Admin access needs
 /// a verified email as well (a code emailed to it), so signing up with someone else's bootstrap email gets nothing.
 /// </summary>
@@ -247,14 +250,19 @@ public static class AdminBootstrapper
             var user = await db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normalized);
             if (user == null)
             {
-                log.LogWarning("Admin bootstrap: no account for {Email} yet; it's made a SuperAdmin when it first signs in.", email);
+                log.LogWarning("Admin bootstrap: a bootstrap email has no account yet; it's made a SuperAdmin once it signs up and is verified.");
                 continue;
             }
             if (await db.AdminUserRoles.AnyAsync(r => r.UserId == user.Id))
                 continue;
+            if (!user.EmailConfirmed)
+            {
+                log.LogWarning("Admin bootstrap: an account's bootstrap email isn't verified yet; it's made a SuperAdmin once it is.");
+                continue;
+            }
 
             db.AdminUserRoles.Add(new AdminUserRole { UserId = user.Id, RoleName = AdminRoles.SuperAdmin });
-            log.LogInformation("Admin bootstrap: {Email} is now a SuperAdmin.", email);
+            log.LogInformation("Admin bootstrap: {User} is now a SuperAdmin.", user.Id);
         }
         await db.SaveChangesAsync();
     }
@@ -262,7 +270,7 @@ public static class AdminBootstrapper
     public static bool IsBootstrapEmail(IConfiguration config, string? email) =>
         !string.IsNullOrWhiteSpace(email) && Emails(config).Contains(email.Trim(), StringComparer.OrdinalIgnoreCase);
 
-    static string[] Emails(IConfiguration config) =>
+    public static string[] Emails(IConfiguration config) =>
         (config["Admin:BootstrapEmails"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 }
 
@@ -319,11 +327,15 @@ public static class AccountStatus
     public const string Active = "Active";
     public const string Locked = "Locked";
     public const string Disabled = "Disabled";
+    /// <summary>Not used for a while (or by an admin): its owner opens it again with an emailed code (Auth/AccountActivity.cs).</summary>
+    public const string Deactivated = "Deactivated";
 
     public static readonly DateTimeOffset DisabledUntil = DateTimeOffset.MaxValue;
+    /// <summary>A lockout until then or later is a disabled account's.</summary>
+    public static readonly DateTimeOffset DisabledFrom = new(9999, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     public static bool IsDisabled(AppUser user) => user.LockoutEnd is { } end && end.Year >= 9999;
 
-    public static string Of(AppUser user, DateTimeOffset now) =>
-        IsDisabled(user) ? Disabled : user.LockoutEnd is { } end && end > now ? Locked : Active;
+    public static string Of(AppUser user, bool deactivated, DateTimeOffset now) =>
+        IsDisabled(user) ? Disabled : deactivated ? Deactivated : user.LockoutEnd is { } end && end > now ? Locked : Active;
 }

@@ -95,7 +95,7 @@
             </VerticalStackLayout>
         </Border>
 
-        <Button Text="Sign out" Style="{StaticResource DangerButton}" Command="{Binding SignOutCommand}" Margin="0,8,0,0" />
+        <Button Text="{Binding SignOutText}" Style="{StaticResource DangerButton}" Command="{Binding SignOutCommand}" Margin="0,8,0,0" />
         <Label Text="{Binding Version}" Style="{StaticResource Caption}" HorizontalTextAlignment="Center" />
     </VerticalStackLayout>
 </views:TabView>

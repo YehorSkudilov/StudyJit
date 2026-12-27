@@ -96,7 +96,8 @@ public class CourseFoldersController(ApiDbContext db, ICurrentUser me, TimeProvi
             return NotFoundError("Course not found.");
         if (request.FolderId != null && !await Folders(id).AnyAsync(f => f.Id == request.FolderId, ct))
             return NotFoundError("Folder not found.");
-        var moving = CourseFiles(id).Where(f => request.FileIds.Contains(f.Id));
+        var fileIds = request.FileIds ?? [];
+        var moving = CourseFiles(id).Where(f => fileIds.Contains(f.Id));
         var from = await moving.Select(f => f.FolderId).Distinct().ToListAsync(ct);
         await moving.ExecuteUpdateAsync(s => s.SetProperty(f => f.FolderId, request.FolderId), ct);
         await studySets.FoldersChangedAsync(from.Append(request.FolderId), ct);
@@ -110,7 +111,9 @@ public class CourseFoldersController(ApiDbContext db, ICurrentUser me, TimeProvi
     {
         if (!await CoursesController.Owns(db, me.Id, id, ct))
             return NotFoundError("Course not found.");
-        var plans = (request.Folders ?? []).Select(p => p with { Name = Clean(p.Name) }).Where(p => p.Name.Length > 0).ToList();
+        // Two with one name are one folder.
+        var plans = (request.Folders ?? []).Select(p => p with { Name = Clean(p.Name), FileIds = p.FileIds ?? [] }).Where(p => p.Name.Length > 0)
+            .GroupBy(p => p.Name).Select(g => new FolderPlan(g.Key, [.. g.SelectMany(p => p.FileIds).Distinct()])).ToList();
         var existing = await Folders(id).ToListAsync(ct);
         if (existing.Count + plans.Count(p => existing.All(f => f.Name != p.Name)) > MaxFolders)
             return BadRequestError($"A course can have up to {MaxFolders} folders.");

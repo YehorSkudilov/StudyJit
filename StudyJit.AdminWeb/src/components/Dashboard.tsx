@@ -15,13 +15,14 @@ export function Dashboard() {
   return (
     <div className={s.stack}>
       <Head title="Dashboard" caption="Everyone using StudyJit, at a glance." onRefresh={reload} />
-      <Status busy={busy && !d} error={error} />
+      <Status busy={busy && !d} error={error} onRetry={reload} />
       {d && (
         <>
           <Tiles
             tiles={[
               { label: "Users", value: f.number(d.totalUsers), onClick: users(null) },
               { label: "New", value: f.number(d.newUsers7d), note: `7 days · ${f.number(d.newUsers30d)} in 30`, onClick: users("new") },
+              { label: "Deactivated", value: f.number(d.deactivatedUsers), note: "not used for a while", onClick: users("deactivated") },
               { label: "Disabled", value: f.number(d.disabledUsers), note: "can't sign in", onClick: users("disabled") },
               { label: "Pro", value: f.number(d.proMembers), note: "bought or given", onClick: users("pro") },
               { label: "Admins", value: f.number(d.admins), note: "with an admin role", onClick: users("admins") },

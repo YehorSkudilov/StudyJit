@@ -39,11 +39,6 @@ const steps = [
   { icon: Timer, title: "Study your way", text: "Eight study modes, from quick flashcards to full timed tests." },
 ];
 
-const fadeUp = {
-  hidden: { opacity: 0, y: 24 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.6, ease: [0.22, 1, 0.36, 1] as const } },
-};
-
 export default function Home() {
   const [signedIn, setSignedIn] = useState(false);
   useEffect(() => setSignedIn(isSignedIn()), []);
@@ -51,6 +46,11 @@ export default function Home() {
 
   return (
     <div className="relative min-h-screen overflow-hidden">
+      {/* The sections further down fade in as they're scrolled to; without JavaScript they're just there. */}
+      <noscript>
+        <style>{`[style*="opacity:0"] { opacity: 1 !important; transform: none !important; }`}</style>
+      </noscript>
+
       {/* Soft moving background */}
       <div className="pointer-events-none absolute inset-0 -z-10">
         <div className="animate-drift absolute -top-32 -left-24 h-[28rem] w-[28rem] rounded-full bg-brand/25 blur-3xl" />
@@ -75,18 +75,18 @@ export default function Home() {
 
       {/* Hero */}
       <main className="mx-auto max-w-7xl px-6 pt-10 pb-24 grid lg:grid-cols-2 gap-14 items-center">
-        <motion.div initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.1 } } }}>
-          <motion.span variants={fadeUp} className="chip bg-brand-soft text-brand mb-6">
+        <div>
+          <span className="animate-rise chip bg-brand-soft text-brand mb-6">
             <Sparkles className="w-3.5 h-3.5" /> AI-powered study sets
-          </motion.span>
-          <motion.h1 variants={fadeUp} className="text-5xl sm:text-6xl font-extrabold leading-[1.05] tracking-tight">
+          </span>
+          <h1 className="animate-rise [animation-delay:100ms] text-5xl sm:text-6xl font-extrabold leading-[1.05] tracking-tight">
             Turn your notes into <span className="text-gradient">study sessions</span> that stick.
-          </motion.h1>
-          <motion.p variants={fadeUp} className="mt-6 text-lg text-muted max-w-xl">
+          </h1>
+          <p className="animate-rise [animation-delay:200ms] mt-6 text-lg text-muted max-w-xl">
             Upload lecture notes and StudyJit builds quizzes, flashcards, matching games and a study guide, then
             adapts to what you still need to learn.
-          </motion.p>
-          <motion.div variants={fadeUp} className="mt-8 flex flex-wrap gap-3">
+          </p>
+          <div className="animate-rise [animation-delay:300ms] mt-8 flex flex-wrap gap-3">
             <Link href={startHref} className="btn-primary text-lg px-7 py-3.5 group">
               Start studying
               <ArrowRight className="w-5 h-5 transition group-hover:translate-x-1" />
@@ -94,23 +94,18 @@ export default function Home() {
             <a href="#modes" className="btn-secondary text-lg px-7 py-3.5">
               See study modes
             </a>
-          </motion.div>
-          <motion.ul variants={fadeUp} className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted">
+          </div>
+          <ul className="animate-rise [animation-delay:400ms] mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted">
             {["8 ways to study", "Explanations for every answer", "Works with PDFs & slides"].map((t) => (
               <li key={t} className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-500" /> {t}
               </li>
             ))}
-          </motion.ul>
-        </motion.div>
+          </ul>
+        </div>
 
         {/* A preview: the owl with study cards floating around it */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
-          className="relative h-[26rem] sm:h-[30rem]"
-        >
+        <div className="animate-rise relative h-[26rem] sm:h-[30rem]">
           <div className="absolute inset-0 flex items-center justify-center">
             <div className="absolute h-72 w-72 rounded-full bg-gradient-to-br from-brand/30 to-brand-2/30 blur-2xl" />
             <Image src="/images/logo-square.png" alt="" width={260} height={260} className="relative animate-float" priority />
@@ -147,7 +142,7 @@ export default function Home() {
             <p className="text-xs font-semibold text-muted">Match</p>
             <p className="text-2xl font-extrabold tabular-nums text-gradient">0:24.6</p>
           </FloatCard>
-        </motion.div>
+        </div>
       </main>
 
       {/* How it works */}
@@ -205,7 +200,7 @@ export default function Home() {
           initial={{ opacity: 0, scale: 0.96 }}
           whileInView={{ opacity: 1, scale: 1 }}
           viewport={{ once: true }}
-          className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-brand to-brand-2 p-10 sm:p-14 text-center text-white"
+          className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-btn to-btn-2 p-10 sm:p-14 text-center text-white"
         >
           <div className="absolute -top-20 -right-20 h-64 w-64 rounded-full bg-white/15 blur-2xl" />
           <h2 className="relative text-3xl sm:text-4xl font-extrabold">Your next exam, sorted.</h2>
@@ -242,15 +237,10 @@ function SectionTitle({ eyebrow, title }: { eyebrow: string; title: string }) {
 
 function FloatCard({ children, className, delay }: { children: React.ReactNode; className: string; delay: number }) {
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay, duration: 0.6 }}
-      className={`absolute ${className}`}
-    >
+    <div className={`animate-rise absolute ${className}`} style={{ animationDelay: `${delay}s` }}>
       <div className="card px-4 py-3 animate-float" style={{ animationDelay: `${delay * 2}s` }}>
         {children}
       </div>
-    </motion.div>
+    </div>
   );
 }

@@ -2,7 +2,7 @@
 
 import { motion } from "framer-motion";
 import { CheckSquare, ClipboardCheck, ListChecks, PenLine, Play, Timer, ToggleLeft } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   formatTime,
   isRight,
@@ -22,6 +22,7 @@ import {
   type StudyQuiz,
 } from "@/lib/study";
 import AlertPopup from "@/components/AlertPopup";
+import Clock from "./Clock";
 import ItemView from "./ItemView";
 import Results from "./Results";
 import StudyShell, { ShellStat } from "./StudyShell";
@@ -69,22 +70,26 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
   const [answers, setAnswers] = useState<Record<string, string | boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
-  const [now, setNow] = useState(0);
+  const [endedAt, setEndedAt] = useState(0);
   const [confirm, setConfirm] = useState(false);
 
   // A minute per question when timed.
   const limit = items ? items.length * 60_000 : 0;
-  const elapsed = now - startedAt;
+  const elapsed = endedAt - startedAt;
 
+  const submit = useCallback(() => {
+    setEndedAt(Date.now());
+    setSubmitted(true);
+  }, []);
+
+  // Time's up: checked against the clock, which goes on while a laptop sleeps.
   useEffect(() => {
-    if (!items || submitted) return;
-    const timer = setInterval(() => setNow(Date.now()), 250);
+    if (!timed || !items || submitted) return;
+    const timer = setInterval(() => Date.now() - startedAt >= limit && submit(), 250);
     return () => clearInterval(timer);
-  }, [items, submitted]);
+  }, [timed, items, submitted, startedAt, limit, submit]);
 
-  useEffect(() => {
-    if (timed && items && !submitted && elapsed >= limit) setSubmitted(true);
-  }, [timed, items, submitted, elapsed, limit]);
+  const answer = useCallback((key: string, given: string | boolean) => setAnswers((a) => ({ ...a, [key]: given })), []);
 
   const score = useMemo(() => (items ? items.filter((it) => isRight(it, answers[it.key])).length : 0), [items, answers]);
 
@@ -100,7 +105,7 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
     setAnswers({});
     setSubmitted(false);
     setStartedAt(Date.now());
-    setNow(Date.now());
+    setConfirm(false);
     window.scrollTo({ top: 0 });
   };
 
@@ -118,9 +123,12 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
             </div>
           </div>
 
-          <label className="label">Questions</label>
+          <label className="label" htmlFor="test-count">
+            Questions
+          </label>
           <div className="flex items-center gap-4">
             <input
+              id="test-count"
               type="range"
               min={1}
               max={max}
@@ -131,7 +139,7 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
             <span className="w-12 text-center text-2xl font-extrabold text-brand tabular-nums">{count}</span>
           </div>
 
-          <label className="label mt-6">Question types</label>
+          <span className="label mt-6">Question types</span>
           <div className="grid grid-cols-3 gap-2">
             {kinds.map(({ kind, title, icon: Icon }) => {
               const on = chosen.includes(kind);
@@ -140,6 +148,7 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
                 <button
                   key={kind}
                   disabled={none}
+                  aria-pressed={on && !none}
                   title={none ? "This set has none; regenerate it to get them" : undefined}
                   onClick={() => {
                     const next = on ? (chosen.length > 1 ? chosen.filter((k) => k !== kind) : chosen) : [...chosen, kind];
@@ -159,6 +168,8 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
           </div>
 
           <button
+            role="switch"
+            aria-checked={timed}
             onClick={() => setTimed(!timed)}
             className="mt-6 w-full flex items-center justify-between rounded-2xl border border-stroke px-4 py-3 hover:bg-surface-2 transition"
           >
@@ -211,7 +222,6 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
     );
   }
 
-  const remaining = limit - elapsed;
   return (
     <StudyShell
       mode="Test"
@@ -221,8 +231,8 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
       right={
         <>
           {timed && (
-            <ShellStat icon={<Timer className="w-4 h-4" />} tone={remaining < 60_000 ? "text-red-500" : "text-muted"}>
-              {formatTime(remaining).replace(/\.\d$/, "")}
+            <ShellStat icon={<Timer className="w-4 h-4" />}>
+              <Clock every={250} text={(now) => formatTime(limit - Math.max(0, now - startedAt)).replace(/\.\d$/, "")} />
             </ShellStat>
           )}
           <ShellStat>
@@ -233,26 +243,10 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
     >
       <div className="max-w-3xl mx-auto flex flex-col gap-5">
         {items.map((it, i) => (
-          <motion.div
-            key={it.key}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: Math.min(i, 6) * 0.05 }}
-            className="card p-6"
-          >
-            <ItemView
-              item={it}
-              index={i}
-              given={answers[it.key]}
-              revealed={false}
-              lockOnAnswer={false}
-              keyboard={false}
-              onAnswer={(g) => setAnswers((a) => ({ ...a, [it.key]: g }))}
-            />
-          </motion.div>
+          <TestItem key={it.key} item={it} index={i} given={answers[it.key]} onAnswer={answer} />
         ))}
         <button
-          onClick={() => (answered < items.length ? setConfirm(true) : setSubmitted(true))}
+          onClick={() => (answered < items.length ? setConfirm(true) : submit())}
           className="btn-primary py-3.5 text-lg"
         >
           Submit test
@@ -270,7 +264,7 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
               color: "blue",
               onClick: () => {
                 setConfirm(false);
-                setSubmitted(true);
+                submit();
               },
             },
           ]}
@@ -279,3 +273,35 @@ export default function Test({ quiz, onExit }: { quiz: StudyQuiz; onExit: () => 
     </StudyShell>
   );
 }
+
+/** One question of the test, drawn again only when its own answer changes. */
+const TestItem = memo(function TestItem({
+  item,
+  index,
+  given,
+  onAnswer,
+}: {
+  item: Item;
+  index: number;
+  given?: string | boolean;
+  onAnswer: (key: string, given: string | boolean) => void;
+}) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ delay: Math.min(index, 6) * 0.05 }}
+      className="card p-4 sm:p-6"
+    >
+      <ItemView
+        item={item}
+        index={index}
+        given={given}
+        revealed={false}
+        lockOnAnswer={false}
+        keyboard={false}
+        onAnswer={(g) => onAnswer(item.key, g)}
+      />
+    </motion.div>
+  );
+});

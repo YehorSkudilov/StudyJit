@@ -48,35 +48,39 @@ public class AnswersMode : ModeView
         {
             if (string.IsNullOrWhiteSpace(editor.Text))
                 return;
-            mark!.IsEnabled = false;
+            // Nothing else can answer it while the AI marks it: one score per question.
+            mark!.IsEnabled = editor.IsEnabled = skip.IsVisible = false;
             mark.Text = "Marking…";
             try
             {
                 var grade = await Api.GradeWrittenAsync(q.Id, editor.Text);
                 _scores.Add(grade.Score);
-                editor.IsReadOnly = true;
-                mark.IsVisible = skip.IsVisible = false;
+                mark.IsVisible = false;
                 result.Children.Add(Graded(q, grade));
+                Ui.Reveal(result.Children[0]);
             }
             catch (ApiException e) when (e.IsOffline)
             {
                 // Marking is the AI's, on the server: offline, the model answer to compare with instead.
                 _scores.Add(0);
-                editor.IsReadOnly = true;
-                mark.IsVisible = skip.IsVisible = false;
+                mark.IsVisible = false;
                 result.Children.Add(Ui.Card(Ui.Caption("You're offline, so the AI can't mark this now. Compare your answer with the model answer."), 14, "WarningSoft"));
                 result.Children.Add(ModelAnswer(q));
                 result.Children.Add(ContinueButton());
             }
             catch (Exception e)
             {
-                mark.IsEnabled = true;
+                mark.IsEnabled = editor.IsEnabled = skip.IsVisible = true;
                 mark.Text = "Mark my answer";
+                if (IsClosed)
+                    return;
                 await Dialogs.Error(e, "Couldn't mark it");
             }
         });
         skip.Clicked += (_, _) =>
         {
+            if (!skip.IsVisible)
+                return;
             _scores.Add(0);
             editor.IsReadOnly = true;
             mark.IsVisible = skip.IsVisible = false;
@@ -119,11 +123,19 @@ public class AnswersMode : ModeView
         return Ui.Card(Ui.Stack(8, Ui.Overline("MODEL ANSWER"), answer), 16, "Surface2");
     }
 
-    Button ContinueButton() => Ui.Primary(_index + 1 < _questions.Count ? "Next question" : "See how I did", () =>
+    Button ContinueButton()
     {
-        _index++;
-        Next();
-    });
+        Button? next = null;
+        next = Ui.Primary(_index + 1 < _questions.Count ? "Next question" : "See how I did", () =>
+        {
+            if (!next!.IsEnabled)
+                return;
+            next.IsEnabled = false;
+            _index++;
+            Next();
+        });
+        return next;
+    }
 
     void Finish()
     {

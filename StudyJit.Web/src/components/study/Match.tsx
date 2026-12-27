@@ -5,6 +5,7 @@ import { Play, Timer, Trophy } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { formatTime, readBest, recordBest, sample, shuffle, type StudyQuiz } from "@/lib/study";
 import Confetti from "@/components/ui/Confetti";
+import Clock from "./Clock";
 import StudyShell, { ShellStat } from "./StudyShell";
 
 const PAIRS = 6;
@@ -34,7 +35,6 @@ export default function Match({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
 
   const [started, setStarted] = useState(false);
   const [startAt, setStartAt] = useState(0);
-  const [now, setNow] = useState(0);
   const [penalty, setPenalty] = useState(0);
   const [selected, setSelected] = useState<Tile | null>(null);
   const [matched, setMatched] = useState<Set<number>>(new Set());
@@ -44,13 +44,7 @@ export default function Match({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
 
   const total = tiles.length / 2;
   const done = matched.size === total && started;
-  const time = (finishedAt ?? now) - startAt + penalty;
-
-  useEffect(() => {
-    if (!started || finishedAt) return;
-    const timer = setInterval(() => setNow(Date.now()), 100);
-    return () => clearInterval(timer);
-  }, [started, finishedAt]);
+  const time = (finishedAt ?? startAt) - startAt + penalty;
 
   useEffect(() => {
     if (done && finishedAt == null) {
@@ -64,7 +58,6 @@ export default function Match({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
     setGame((g) => g + 1);
     setStarted(true);
     setStartAt(Date.now());
-    setNow(Date.now());
     setPenalty(0);
     setSelected(null);
     setMatched(new Set());
@@ -143,11 +136,11 @@ export default function Match({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
       onExit={onExit}
       right={
         <ShellStat icon={<Timer className="w-4 h-4" />} tone="text-foreground">
-          {formatTime(time)}
+          <Clock key={startAt} every={100} text={(now) => formatTime(Math.max(0, now - startAt) + penalty)} />
         </ShellStat>
       }
     >
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-3">
         <AnimatePresence>
           {tiles.map((tile, i) =>
             matched.has(tile.pair) ? (
@@ -166,8 +159,9 @@ export default function Match({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
                 transition={{ delay: wrong.length ? 0 : i * 0.025 }}
                 whileHover={{ y: -3 }}
                 whileTap={{ scale: 0.96 }}
+                aria-pressed={selected?.id === tile.id}
                 onClick={() => pick(tile)}
-                className={`min-h-28 rounded-2xl border-2 p-3 text-sm font-semibold leading-snug flex items-center justify-center text-center transition-colors ${
+                className={`min-h-28 rounded-2xl border-2 p-2 sm:p-3 text-xs sm:text-sm font-semibold leading-snug flex items-center justify-center text-center transition-colors ${
                   wrong.includes(tile.id)
                     ? "border-red-500 bg-red-500/10"
                     : selected?.id === tile.id
@@ -177,7 +171,7 @@ export default function Match({ quiz, onExit }: { quiz: StudyQuiz; onExit: () =>
                     : "border-stroke bg-surface-2 hover:border-brand/40 font-medium"
                 }`}
               >
-                <span className="line-clamp-5">{tile.text}</span>
+                <span className="min-w-0 break-words">{tile.text}</span>
               </motion.button>
             )
           )}

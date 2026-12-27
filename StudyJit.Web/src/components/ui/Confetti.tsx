@@ -1,12 +1,13 @@
 "use client";
 
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { useMemo } from "react";
 
 const colors = ["#1d6fd8", "#22c3d6", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6"];
 
 /** A one-off burst of confetti over the whole screen, for a great result. */
 export default function Confetti({ pieces = 80 }: { pieces?: number }) {
+  const still = useReducedMotion();
   const bits = useMemo(
     () =>
       Array.from({ length: pieces }, (_, i) => ({
@@ -23,6 +24,7 @@ export default function Confetti({ pieces = 80 }: { pieces?: number }) {
     [pieces]
   );
 
+  if (still) return null;
   return (
     <div className="pointer-events-none fixed inset-0 z-[7000] overflow-hidden" aria-hidden>
       {bits.map((b) => (

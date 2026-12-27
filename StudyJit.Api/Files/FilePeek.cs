@@ -14,6 +14,10 @@ public static partial class FilePeek
     /// <summary>How much of a PDF is read looking for text; titles are near the start.</summary>
     const int MaxPdfBytes = 4 * 1024 * 1024;
 
+    /// <summary>Files come from anyone, and one made for it can keep a pattern busy for hours: past this (ms), it gives nothing.</summary>
+    const int MatchTimeout = 1000;
+    static readonly TimeSpan MaxWork = TimeSpan.FromSeconds(3);
+
     static readonly string[] TextExtensions = [".txt", ".md", ".csv", ".html", ".htm", ".json", ".xml", ".rtf"];
 
     public static async Task<string?> PeekAsync(string path, string name, CancellationToken ct)
@@ -33,7 +37,7 @@ public static partial class FilePeek
             };
             return Tidy(text);
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or TimeoutException)
         {
             return null;
         }
@@ -54,13 +58,13 @@ public static partial class FilePeek
         var parts = new List<string>();
         if (zip.GetEntry("docProps/core.xml") is { } core)
         {
-            var title = Regex.Match(ReadEntry(core), "<dc:title>([^<]*)</dc:title>").Groups[1].Value;
+            var title = Regex.Match(ReadEntry(core), "<dc:title>([^<]{0,2000})</dc:title>", RegexOptions.None, TimeSpan.FromMilliseconds(MatchTimeout)).Groups[1].Value;
             if (title.Trim().Length > 0)
                 parts.Add($"Title: {title.Trim()}");
         }
         if (zip.GetEntry(body) is { } entry)
         {
-            var runs = Regex.Matches(ReadEntry(entry), $"<{textTag}(?: [^>]*)?>([^<]*)</{textTag}>").Select(m => m.Groups[1].Value);
+            var runs = Regex.Matches(ReadEntry(entry), $"<{textTag}(?: [^>]{{0,500}})?>([^<]*)</{textTag}>", RegexOptions.None, TimeSpan.FromMilliseconds(MatchTimeout)).Select(m => m.Groups[1].Value);
             parts.Add(string.Join(" ", runs));
         }
         return System.Net.WebUtility.HtmlDecode(string.Join(" — ", parts.Select(p => p.Trim()).Where(p => p.Length > 0)));
@@ -91,9 +95,10 @@ public static partial class FilePeek
             parts.Add($"Title: {titleText}");
 
         var text = new StringBuilder();
+        var work = System.Diagnostics.Stopwatch.StartNew();
         foreach (Match stream in PdfStream().Matches(raw))
         {
-            if (text.Length > MaxChars)
+            if (text.Length > MaxChars || work.Elapsed > MaxWork)
                 break;
             var start = stream.Index + stream.Length;
             var end = raw.IndexOf("endstream", start, StringComparison.Ordinal);
@@ -108,6 +113,8 @@ public static partial class FilePeek
                 continue;
             foreach (Match shown in PdfShownText().Matches(content))
             {
+                if (text.Length > MaxChars || work.Elapsed > MaxWork)
+                    break;
                 foreach (Match literal in PdfLiteral().Matches(shown.Value))
                     text.Append(PdfString(literal.Groups[1].Value));
                 text.Append(' ');
@@ -207,28 +214,28 @@ public static partial class FilePeek
         return clean.Length > MaxChars ? clean[..MaxChars] : clean;
     }
 
-    [GeneratedRegex(@"<[^>]+>")]
+    [GeneratedRegex(@"<[^>]{1,2000}>", RegexOptions.None, MatchTimeout)]
     private static partial Regex StripTags();
 
-    [GeneratedRegex(@"/Title\s*(?:\(((?:[^()\\]|\\.)*)\)|<([0-9A-Fa-f\s]+)>)")]
+    [GeneratedRegex(@"/Title\s{0,20}(?:\(((?:[^()\\]|\\.){0,2000})\)|<([0-9A-Fa-f\s]{1,4000})>)", RegexOptions.None, MatchTimeout)]
     private static partial Regex PdfTitle();
 
     /// <summary>Titles writers fill in by default, which say nothing about the file.</summary>
-    [GeneratedRegex(@"^(untitled|microsoft (word|powerpoint)|presentation\d*|document\d*|slide \d+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(untitled|microsoft (word|powerpoint)|presentation\d*|document\d*|slide \d+)", RegexOptions.IgnoreCase, MatchTimeout)]
     private static partial Regex PlaceholderTitle();
 
-    [GeneratedRegex(@"<<([^>]*)>>\s*stream\r?\n")]
+    [GeneratedRegex(@"<<([^>]{0,2000})>>\s{0,20}stream\r?\n", RegexOptions.None, MatchTimeout)]
     private static partial Regex PdfStream();
 
-    [GeneratedRegex(@"(\((?:[^()\\]|\\.)*\)\s*Tj|\[(?:[^\]])*\]\s*TJ)")]
+    [GeneratedRegex(@"(\((?:[^()\\]|\\.){0,4000}\)\s{0,20}Tj|\[[^\]]{0,8000}\]\s{0,20}TJ)", RegexOptions.None, MatchTimeout)]
     private static partial Regex PdfShownText();
 
-    [GeneratedRegex(@"\(((?:[^()\\]|\\.)*)\)")]
+    [GeneratedRegex(@"\(((?:[^()\\]|\\.)*)\)", RegexOptions.None, MatchTimeout)]
     private static partial Regex PdfLiteral();
 
-    [GeneratedRegex(@"\\(.)")]
+    [GeneratedRegex(@"\\(.)", RegexOptions.None, MatchTimeout)]
     private static partial Regex PdfEscape();
 
-    [GeneratedRegex(@"\s+")]
+    [GeneratedRegex(@"\s+", RegexOptions.None, MatchTimeout)]
     private static partial Regex Whitespace();
 }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using AppSkeleton.Server.Accounts;
 using Microsoft.EntityFrameworkCore;
 using StudyJit.Api.Data;
 
@@ -49,6 +50,8 @@ public class ServerSettings(ApiDbContext db, TimeProvider time)
         [
             new(SignUpKey, Accounts, "Sign-up open", "On: anyone may make an account in the app or on the website. Off: only admins make accounts (Users).",
                 "choice", On, [On, Off], Switch),
+            new(InactiveAccounts.SettingKey, Accounts, InactiveAccounts.SettingLabel, InactiveAccounts.SettingDescription, "number",
+                InactiveAccounts.DefaultDays.ToString(CultureInfo.InvariantCulture), null, InactiveDays),
 
             new(EnabledKey, Pro, "Subscriptions enabled",
                 "On: the app has a StudyJit Pro page with the plans, and the free limits below apply. Off: there's no Pro at all, " +
@@ -93,6 +96,10 @@ public class ServerSettings(ApiDbContext db, TimeProvider time)
     static Func<string, string?> Number(int min, int max) => v =>
         int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= min && n <= max ? null : $"a whole number from {min} to {max}";
 
+    static string? InactiveDays(string v) => InactiveAccounts.Validate(v) == null
+        ? null
+        : $"a whole number of days from {InactiveAccounts.MinDays} to {InactiveAccounts.MaxDays}, or 0 to turn it off";
+
     static string? Unit(string v) => v.Length == 0 || Regex.IsMatch(v, @"^ca-app-pub-[0-9]{10,20}/[0-9]{5,15}$")
         ? null
         : "an id like ca-app-pub-1234567890123456/1234567890, or empty";
@@ -122,6 +129,10 @@ public class ServerSettings(ApiDbContext db, TimeProvider time)
 
     /// <summary>Anyone may register in the app or on the website. Off: only admins make accounts.</summary>
     public async Task<bool> SignUpEnabledAsync(CancellationToken ct) => Get(await StoredAsync(ct), SignUpKey) == On;
+
+    /// <summary>The days without use after which an account is deactivated (Auth/AccountActivity.cs); 0: never.</summary>
+    public async Task<int> InactiveDaysAsync(CancellationToken ct) =>
+        int.Parse(Get(await StoredAsync(ct), InactiveAccounts.SettingKey), CultureInfo.InvariantCulture);
 
     public async Task<ProSettings> ProAsync(CancellationToken ct)
     {

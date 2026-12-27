@@ -2,36 +2,51 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowRight, BookOpen, Brain, GraduationCap, Layers, Loader2, Plus, Sparkles, Target, Trophy } from "lucide-react";
 import CourseCard from "@/components/courses/CourseCard";
 import { ImportCoursesModal, NewCourseModal } from "@/components/courses/CourseModals";
+import LoadError, { loadMessage } from "@/components/ui/LoadError";
 import ScoreRing from "@/components/ui/ScoreRing";
 import { userName } from "@/lib/api";
-import { colorOf, courseQuizzes, listCourses, type Course, type QuizSummary } from "@/lib/courses";
+import { usePageTitle } from "@/lib/hooks";
+import { keep, lastShown } from "@/lib/kept";
+import { colorOf, courseQuizzes, listCourses, quizHref, type Course, type QuizSummary } from "@/lib/courses";
 import { studyHref } from "@/lib/modes";
 
 /** Home: a greeting, progress at a glance, what to study next and the user's courses. */
 export default function HomePage() {
   const router = useRouter();
-  const [courses, setCourses] = useState<Course[] | null>(null);
-  const [quizzes, setQuizzes] = useState<QuizSummary[]>([]);
+  const [courses, setCourses] = useState<Course[] | null>(() => lastShown<Course[]>("courses") ?? null);
+  const [quizzes, setQuizzes] = useState<QuizSummary[] | null>(() => lastShown<QuizSummary[]>("quizzes") ?? null);
+  const [error, setError] = useState("");
   const [importing, setImporting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
 
-  const load = () => {
-    listCourses().then(setCourses, () => setCourses([]));
-    courseQuizzes("all").then(setQuizzes, () => setQuizzes([]));
-  };
+  usePageTitle("Home");
+
+  const load = useCallback(async () => {
+    try {
+      const [c, q] = await Promise.all([listCourses(), courseQuizzes("all")]);
+      setCourses(c);
+      setQuizzes(q);
+      setError("");
+      keep("courses", c);
+      keep("quizzes", q);
+    } catch (e) {
+      setError(loadMessage(e));
+    }
+  }, []);
   useEffect(() => {
     setName(userName().split(" ")[0]);
     load();
-  }, []);
+  }, [load]);
 
-  const ready = quizzes.filter((q) => q.generation_status === "success" && q.questions.length > 0);
-  const generating = quizzes.filter((q) => q.generation_status === "queued" || q.generation_status === "pending").length;
+  const loaded = courses !== null && quizzes !== null;
+  const ready = useMemo(() => (quizzes ?? []).filter((q) => q.generation_status === "success" && q.question_count > 0), [quizzes]);
+  const generating = (quizzes ?? []).filter((q) => q.generation_status === "queued" || q.generation_status === "pending").length;
   const scored = ready.filter((q) => q.last_score != null);
   const average = scored.length ? scored.reduce((s, q) => s + Number(q.last_score), 0) / scored.length : null;
   // Next up: sets never studied first, then the weakest scores.
@@ -46,11 +61,6 @@ export default function HomePage() {
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 
-  const open = (q: QuizSummary) => {
-    sessionStorage.setItem("selectedQuizId", String(q.id));
-    router.push(`/quizDetails/${encodeURIComponent(q.name)}`);
-  };
-
   return (
     <div className="page">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 py-8">
@@ -61,10 +71,14 @@ export default function HomePage() {
             {name ? `, ${name}` : ""} 👋
           </h1>
           <p className="text-muted mt-1">
-            {generating > 0
+            {!loaded
+              ? "\u00a0"
+              : generating > 0
               ? `${generating} study set${generating === 1 ? " is" : "s are"} being generated for you right now.`
               : nextUp.length
               ? "Here's what to study next."
+              : courses.length
+              ? "Add files to a course and its study sets make themselves."
               : "Let's get your courses set up."}
           </p>
         </motion.div>
@@ -73,8 +87,8 @@ export default function HomePage() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-10">
           {[
             { label: "Courses", value: courses?.length ?? "–", icon: GraduationCap, tone: "from-brand to-brand-2" },
-            { label: "Study sets ready", value: ready.length, icon: BookOpen, tone: "from-emerald-500 to-teal-400" },
-            { label: "Generating", value: generating, icon: generating ? Loader2 : Sparkles, tone: "from-amber-500 to-orange-400", spin: generating > 0 },
+            { label: "Study sets ready", value: loaded ? ready.length : "–", icon: BookOpen, tone: "from-emerald-500 to-teal-400" },
+            { label: "Generating", value: loaded ? generating : "–", icon: generating ? Loader2 : Sparkles, tone: "from-amber-500 to-orange-400", spin: generating > 0 },
             { label: "Average score", value: average != null ? `${Math.round(average)}%` : "–", icon: Trophy, tone: "from-violet-500 to-fuchsia-500" },
           ].map((s, i) => (
             <motion.div
@@ -82,12 +96,12 @@ export default function HomePage() {
               initial={{ opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: i * 0.06 }}
-              className="card p-5 flex items-center gap-4"
+              className="card p-4 sm:p-5 flex items-center gap-3 sm:gap-4"
             >
-              <span className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${s.tone} text-white flex items-center justify-center shadow-md`}>
+              <span className={`w-12 h-12 rounded-2xl bg-gradient-to-br ${s.tone} text-white flex items-center justify-center flex-shrink-0 shadow-md`}>
                 <s.icon className={`w-6 h-6 ${s.spin ? "animate-spin" : ""}`} />
               </span>
-              <div>
+              <div className="min-w-0">
                 <p className="text-2xl font-extrabold tabular-nums">{s.value}</p>
                 <p className="text-xs font-semibold text-muted">{s.label}</p>
               </div>
@@ -113,13 +127,15 @@ export default function HomePage() {
                     initial={{ opacity: 0, y: 16 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: 0.1 + i * 0.06 }}
-                    className="card card-hover p-5 flex flex-col gap-3 cursor-pointer"
-                    onClick={() => open(q)}
+                    className="relative card card-hover p-5 flex flex-col gap-3 focus-within:border-brand/40"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         {course && <p className={`text-xs font-extrabold tracking-wider truncate ${colorOf(course).text}`}>{course.code || course.name}</p>}
-                        <p className="font-bold leading-snug line-clamp-2">{q.name}</p>
+                        {/* The whole card opens the set; the mode buttons sit above the link. */}
+                        <Link href={quizHref(q)} className="font-bold leading-snug line-clamp-2 break-words after:absolute after:inset-0 after:rounded-2xl">
+                          {q.name}
+                        </Link>
                       </div>
                       {q.last_score != null ? (
                         <ScoreRing percent={Number(q.last_score)} size={44} stroke={5} animated={false} />
@@ -127,19 +143,20 @@ export default function HomePage() {
                         <span className="chip bg-brand-soft text-brand flex-shrink-0">New</span>
                       )}
                     </div>
-                    <div className="mt-auto flex gap-2" onClick={(e) => e.stopPropagation()}>
+                    <div className="relative mt-auto flex gap-2">
                       {[
                         { mode: "learn" as const, icon: Brain, label: "Learn" },
                         { mode: "flashcards" as const, icon: Layers, label: "Cards" },
                         { mode: "practice" as const, icon: Target, label: "Quiz" },
                       ].map((m) => (
-                        <button
+                        <Link
                           key={m.mode}
-                          onClick={() => router.push(studyHref(q.id, m.mode))}
+                          href={studyHref(q.id, m.mode)}
+                          aria-label={`${m.label}: ${q.name}`}
                           className="flex-1 btn-secondary px-2 py-1.5 text-xs"
                         >
                           <m.icon className="w-3.5 h-3.5" /> {m.label}
-                        </button>
+                        </Link>
                       ))}
                     </div>
                   </motion.div>
@@ -160,7 +177,9 @@ export default function HomePage() {
             )}
           </div>
 
-          {courses === null ? (
+          {courses === null && error ? (
+            <LoadError message={error} onRetry={load} />
+          ) : courses === null ? (
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="card h-52 skeleton" />

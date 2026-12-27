@@ -27,6 +27,8 @@ public class GooglePlayOptions
 public class GooglePlayBilling(ApiDbContext db, GooglePlayOptions options, ILogger<GooglePlayBilling> log)
 {
     public const string Provider = "GooglePlay";
+    /// <summary>The state of a subscription whose money went back: over, whatever Play still says about it.</summary>
+    public const string Refunded = "REFUNDED";
 
     static AndroidPublisherService? _client;
     static readonly Lock ClientLock = new();
@@ -76,7 +78,9 @@ public class GooglePlayBilling(ApiDbContext db, GooglePlayOptions options, ILogg
         if (row != null && row.UserId != userId)
             throw new InvalidOperationException("This purchase is already linked to a different StudyJit account.");
         // The app sends the account's id with the purchase (obfuscated account id).
-        if (row == null && purchase.ExternalAccountIdentifiers?.ObfuscatedExternalAccountId is { Length: > 0 } account && account != userId)
+        if (row == null && purchase.ExternalAccountIdentifiers?.ObfuscatedExternalAccountId is { Length: > 0 } account && account != userId
+            // One bought by an account that's been deleted goes to whoever holds it now: nobody else could use it.
+            && await db.Users.AnyAsync(u => u.Id == account, ct))
             throw new InvalidOperationException("This purchase was made from a different StudyJit account.");
         if (row == null)
             db.Subscriptions.Add(row = new Subscription { UserId = userId, Provider = Provider, PurchaseToken = purchaseToken });
@@ -86,7 +90,8 @@ public class GooglePlayBilling(ApiDbContext db, GooglePlayOptions options, ILogg
         row.BasePlanId = line?.OfferDetails?.BasePlanId;
         row.LinkedPurchaseToken = purchase.LinkedPurchaseToken;
         // subscriptionsv2 says SUBSCRIPTION_STATE_ACTIVE; stored as ACTIVE.
-        row.State = purchase.SubscriptionState?.Replace("SUBSCRIPTION_STATE_", "") ?? "PENDING";
+        if (row.State != Refunded)
+            row.State = purchase.SubscriptionState?.Replace("SUBSCRIPTION_STATE_", "") ?? "PENDING";
         row.ExpiresAt = line?.ExpiryTimeDateTimeOffset;
         row.StartedAt = purchase.StartTimeDateTimeOffset ?? row.StartedAt;
         row.AutoRenewing = line?.AutoRenewingPlan?.AutoRenewEnabled ?? false;
@@ -118,14 +123,23 @@ public class GooglePlayBilling(ApiDbContext db, GooglePlayOptions options, ILogg
     {
         var request = Client().Purchases.Voidedpurchases.List(options.PackageName);
         request.StartTime = since.ToUnixTimeMilliseconds();
-        var voided = (await request.ExecuteAsync(ct)).VoidedPurchases;
-        if (voided is not { Count: > 0 })
+        // Subscriptions too: without it, only one-time products are listed.
+        request.Type = 1;
+        var tokens = new List<string>();
+        for (var page = 0; page < 50; page++)
+        {
+            var answer = await request.ExecuteAsync(ct);
+            tokens.AddRange((answer.VoidedPurchases ?? []).Select(v => v.PurchaseToken).OfType<string>());
+            if (answer.TokenPagination?.NextPageToken is not { Length: > 0 } next)
+                break;
+            request.Token = next;
+        }
+        if (tokens.Count == 0)
             return 0;
-        var tokens = voided.Select(v => v.PurchaseToken).Where(t => t != null).ToList();
         var rows = await db.Subscriptions.Where(s => s.Provider == Provider && tokens.Contains(s.PurchaseToken)).ToListAsync(ct);
         foreach (var row in rows)
         {
-            row.State = "EXPIRED";
+            row.State = Refunded;
             row.LastCheckedAt = DateTimeOffset.UtcNow;
         }
         await db.SaveChangesAsync(ct);

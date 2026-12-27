@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import AccountMenu from '@/components/AccountMenu';
 import Logo from '@/components/ui/Logo';
+import { keep, lastShown } from '@/lib/kept';
 import { colorOf, courseHref, courseSections, listCourses, type Course, type CourseSection } from '@/lib/courses';
 
 const appTabs = [
@@ -46,7 +47,7 @@ export default function Navbar() {
   const pathname = usePathname() ?? '';
   const [menuOpen, setMenuOpen] = useState(false);
   const [context, setContext] = useState<ReturnType<typeof courseContext>>(null);
-  const [courses, setCourses] = useState<Course[]>([]);
+  const [courses, setCourses] = useState<Course[]>(() => lastShown<Course[]>('courses') ?? []);
 
   useEffect(() => {
     const update = () => {
@@ -62,7 +63,15 @@ export default function Navbar() {
   }, [pathname]);
 
   useEffect(() => {
-    if (context) listCourses().then(setCourses, () => setCourses([]));
+    if (!context) return;
+    listCourses().then(
+      (list) => {
+        setCourses(list);
+        keep('courses', list);
+      },
+      // The switcher keeps the courses it has.
+      () => {}
+    );
   }, [context?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const course = context ? courses.find((c) => c.id === context.id) : undefined;
@@ -73,7 +82,7 @@ export default function Navbar() {
   return (
     <nav className="print:hidden sticky top-0 z-[5000] w-full border-b border-stroke/70 bg-surface/75 backdrop-blur-xl">
       {/* Three columns, the outer two of equal width, so the tabs stay centred whatever sits beside them. */}
-      <div className="mx-auto max-w-7xl h-16 px-4 sm:px-6 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+      <div className="mx-auto max-w-7xl h-16 px-4 sm:px-6 grid grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[1fr_auto_1fr] items-center gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <Link href="/home" className="flex items-center transition hover:opacity-80 flex-shrink-0">
             <Logo size={34} showName={!context} />
@@ -95,6 +104,7 @@ export default function Navbar() {
               )}
               <Link
                 href={tab.href}
+                aria-current={tab.active ? 'page' : undefined}
                 className={`relative flex items-center gap-2 px-3.5 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap transition ${
                   tab.active ? 'text-brand' : 'text-muted hover:text-foreground'
                 }`}
@@ -106,10 +116,11 @@ export default function Navbar() {
           ))}
         </ul>
 
-        <div className="col-start-3 flex items-center justify-end gap-2">
+        <div className="lg:col-start-3 flex items-center justify-end gap-2">
           <button
             className="icon-btn lg:hidden"
             onClick={() => setMenuOpen(!menuOpen)}
+            aria-expanded={menuOpen}
             aria-label={menuOpen ? 'Close menu' : 'Open menu'}
           >
             {menuOpen ? <X size={22} /> : <Menu size={22} />}
@@ -155,21 +166,28 @@ function CourseSwitcher({ course, courses }: { course?: Course; courses: Course[
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const escape = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', escape);
+    };
   }, []);
 
   return (
     <div className="relative min-w-0" ref={ref}>
       <button
         onClick={() => setOpen(!open)}
-        className="flex items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-surface-2 transition min-w-0"
+        aria-expanded={open}
+        aria-label={course ? `${course.code || course.name}, switch course` : 'Switch course'}
+        className="max-w-full flex items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-surface-2 transition min-w-0"
       >
         <span className={`w-7 h-7 rounded-lg bg-gradient-to-br ${course ? colorOf(course).gradient : 'from-slate-400 to-slate-300'} flex-shrink-0 flex items-center justify-center`}>
           <GraduationCap className="w-4 h-4 text-white" />
         </span>
-        <span className="font-bold truncate max-w-[10rem] sm:max-w-[14rem]">{course ? course.code || course.name : '…'}</span>
-        <ChevronDown className={`w-4 h-4 text-muted transition ${open ? 'rotate-180' : ''}`} />
+        <span className="font-bold truncate min-w-0 sm:max-w-[14rem]">{course ? course.code || course.name : '…'}</span>
+        <ChevronDown className={`w-4 h-4 flex-shrink-0 text-muted transition ${open ? 'rotate-180' : ''}`} />
       </button>
       <AnimatePresence>
         {open && (
@@ -179,7 +197,7 @@ function CourseSwitcher({ course, courses }: { course?: Course; courses: Course[
             exit={{ opacity: 0, y: -6, scale: 0.97 }}
             transition={{ duration: 0.15 }}
             style={{ transformOrigin: 'top left' }}
-            className="absolute left-0 mt-2 w-80 card p-1.5 z-[3000] max-h-[70vh] overflow-y-auto"
+            className="absolute left-0 mt-2 w-[min(20rem,calc(100vw-5rem))] card p-1.5 z-[3000] max-h-[70dvh] overflow-y-auto"
           >
             {courses.map((c) => (
               <Link

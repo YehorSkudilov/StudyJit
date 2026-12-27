@@ -33,15 +33,15 @@
             <!-- One course, typed in -->
             <VerticalStackLayout Spacing="10" IsVisible="{Binding IsManual}">
                 <Label Text="COURSE NAME" Style="{StaticResource Overline}" />
-                <Border Style="{StaticResource InputBox}" HeightRequest="48" Padding="10,0">
+                <Border Style="{StaticResource InputBox}" MinimumHeightRequest="48" Padding="10,0">
                     <Entry Text="{Binding Name}" Placeholder="E.g. Introduction to Psychology" />
                 </Border>
                 <Label Text="CODE" Style="{StaticResource Overline}" />
-                <Border Style="{StaticResource InputBox}" HeightRequest="48" Padding="10,0">
+                <Border Style="{StaticResource InputBox}" MinimumHeightRequest="48" Padding="10,0">
                     <Entry Text="{Binding Code}" Placeholder="Optional, e.g. PSYC 101" />
                 </Border>
                 <Label Text="TERM" Style="{StaticResource Overline}" />
-                <Border Style="{StaticResource InputBox}" HeightRequest="48" Padding="10,0">
+                <Border Style="{StaticResource InputBox}" MinimumHeightRequest="48" Padding="10,0">
                     <Entry Text="{Binding Term}" Placeholder="Optional, e.g. Fall 2026" />
                 </Border>
                 <Button Text="Add course" Style="{StaticResource PrimaryButton}" Margin="0,8,0,0" Command="{Binding CreateOneCommand}"

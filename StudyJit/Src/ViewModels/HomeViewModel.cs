@@ -14,7 +14,6 @@ namespace StudyJit.ViewModels;
 public partial class HomeViewModel(StudyData data, AuthSession session) : BaseViewModel
 {
     bool _loaded;
-    IDispatcherTimer? _poll;
 
     public ObservableCollection<QuizItem> Generating { get; } = [];
     public ObservableCollection<QuizItem> Recent { get; } = [];
@@ -43,12 +42,25 @@ public partial class HomeViewModel(StudyData data, AuthSession session) : BaseVi
     [ObservableProperty]
     public partial bool HasRecent { get; set; }
 
-    public override async Task OnAppearingAsync()
+    protected override async Task OnAppearingAsync()
     {
         Greeting = GreetingFor(DateTime.Now, session.Name);
         if (!session.IsSignedIn)
             return;
-        await LoadAsync(() => CoursesAndSets.Cached(data), () => CoursesAndSets.FetchAsync(data), Show, !_loaded);
+        await LoadAsync();
+    }
+
+    Task LoadAsync() => LoadAsync(() => CoursesAndSets.Cached(data), () => CoursesAndSets.FetchAsync(data), Show, !_loaded);
+
+    public override Task ShowSavedAsync() => ShowSavedAsync(() => CoursesAndSets.Cached(data), Show);
+
+    public override void Forget()
+    {
+        base.Forget();
+        _loaded = IsEmpty = HasGenerating = HasRecent = false;
+        CourseCount = ReadyCount = AverageScore = "–";
+        Generating.Clear();
+        Recent.Clear();
     }
 
     void Show(CoursesAndSets snapshot)
@@ -68,42 +80,17 @@ public partial class HomeViewModel(StudyData data, AuthSession session) : BaseVi
         AverageScore = scored.Count > 0 ? $"{scored.Average(q => q.LastScore!.Value):0}%" : "–";
         IsEmpty = courses.Count == 0;
 
-        Generating.Clear();
-        foreach (var q in quizzes.Where(q => GenerationStatus.IsRunning(q.GenerationStatus)))
-            Generating.Add(Item(q));
+        Generating.Show(quizzes.Where(q => GenerationStatus.IsRunning(q.GenerationStatus)).Select(Item).ToList(), i => i.Quiz.Id, (old, now) => old.Update(now));
         HasGenerating = Generating.Count > 0;
 
         // Ready sets, ones not yet practised first (they're what's new), then the lowest scores: what needs studying.
-        Recent.Clear();
-        foreach (var q in quizzes.Where(q => q.GenerationStatus == GenerationStatus.Success)
-                     .OrderBy(q => q.LastScore != null).ThenBy(q => q.LastScore).Take(6))
-            Recent.Add(Item(q));
+        Recent.Show(quizzes.Where(q => q.GenerationStatus == GenerationStatus.Success)
+            .OrderBy(q => q.LastScore != null).ThenBy(q => q.LastScore).Take(6).Select(Item).ToList(), i => i.Quiz.Id, (old, now) => old.Update(now));
         HasRecent = Recent.Count > 0;
 
         // While something generates, look again every few seconds for its progress.
-        if (HasGenerating)
-            StartPolling();
-        else
-            StopPolling();
+        PollWhile(HasGenerating, TimeSpan.FromSeconds(4), LoadAsync);
     }
-
-    void StartPolling()
-    {
-        if (_poll != null)
-            return;
-        _poll = Application.Current!.Dispatcher.CreateTimer();
-        _poll.Interval = TimeSpan.FromSeconds(4);
-        _poll.Tick += async (_, _) => await LoadAsync(() => CoursesAndSets.Cached(data), () => CoursesAndSets.FetchAsync(data), Show, false);
-        _poll.Start();
-    }
-
-    void StopPolling()
-    {
-        _poll?.Stop();
-        _poll = null;
-    }
-
-    public override void OnDisappearing() => StopPolling();
 
     [RelayCommand]
     Task AddCourse() => GoTo(Routes.NewCourse);

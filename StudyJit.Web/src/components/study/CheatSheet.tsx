@@ -4,7 +4,8 @@ import { motion } from "framer-motion";
 import { AlertTriangle, ArrowUpDown, BookA, Check, Copy, Lightbulb, ListOrdered, Loader2, Maximize2, Printer, ScrollText, Sigma, Sparkles, type LucideIcon } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { loadQuiz, type StudyQuiz } from "@/lib/study";
-import { cheatSheetSizes, setCheatSheetOrder, type CheatSheetOrder, type CheatSheetSize } from "@/lib/courses";
+import { usePoll } from "@/lib/hooks";
+import { cheatSheetSizes, quizStatus, setCheatSheetOrder, type CheatSheetOrder, type CheatSheetSize } from "@/lib/courses";
 import CheatSheetOrderModal, { chunksOf, orderChunks } from "./CheatSheetOrder";
 import RegenerateModal from "@/components/RegenerateModal";
 import StudyShell from "./StudyShell";
@@ -258,17 +259,15 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
     };
   }, [current.name]);
 
-  useEffect(() => {
-    if (!rewriting) return;
-    const timer = setInterval(async () => {
-      const next = await loadQuiz(current.id).catch(() => null);
-      if (!next || next.status === "queued" || next.status === "pending") return;
-      setRewriting(false);
-      if (next.status === "failed") setError("Rewriting the cheat sheet failed; the old one is still here. Try again in a moment.");
-      setCurrent(next);
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [rewriting, current.id]);
+  usePoll(rewriting, 4, async () => {
+    const now = await quizStatus(current.id);
+    if (now?.generation_status === "queued" || now?.generation_status === "pending") return;
+    const next = await loadQuiz(current.id);
+    if (next.status === "queued" || next.status === "pending") return;
+    setRewriting(false);
+    if (next.status === "failed") setError("Rewriting the cheat sheet failed; the old one is still here. Try again in a moment.");
+    setCurrent(next);
+  });
 
   return (
     <StudyShell
@@ -277,27 +276,31 @@ export default function CheatSheet({ quiz, onExit }: { quiz: StudyQuiz; onExit: 
       onExit={onExit}
       right={
         <>
-          <button onClick={() => setChoosing(true)} className="btn-secondary px-3 py-1.5 text-sm" disabled={rewriting} title="Size and rewrite">
+          <button onClick={() => setChoosing(true)} className="btn-secondary px-3 py-1.5 text-sm" disabled={rewriting} title="Size and rewrite" aria-label="Size and rewrite">
             {rewriting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Maximize2 className="w-4 h-4" />}
             <span className="hidden sm:inline">{rewriting ? "Rewriting…" : "Size"}</span>
           </button>
-          <button onClick={() => setOrdering(true)} className="btn-secondary px-3 py-1.5 text-sm" title="Section order">
+          <button onClick={() => setOrdering(true)} className="btn-secondary px-3 py-1.5 text-sm" title="Section order" aria-label="Section order">
             <ArrowUpDown className="w-4 h-4" />
             <span className="hidden sm:inline">Order</span>
           </button>
           <button
             onClick={async () => {
-              await navigator.clipboard.writeText(markdown).catch(() => {});
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
+              try {
+                await navigator.clipboard.writeText(markdown);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              } catch {
+                setError("Couldn't copy it. Your browser may be blocking the clipboard.");
+              }
             }}
             className="icon-btn"
-            title="Copy as text"
+            title="Copy as text" aria-label="Copy as text"
           >
             {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
           </button>
-          <button onClick={() => window.print()} className="btn-secondary px-3 py-1.5 text-sm">
-            <Printer className="w-4 h-4" /> Print
+          <button onClick={() => window.print()} aria-label="Print" className="btn-secondary px-3 py-1.5 text-sm">
+            <Printer className="w-4 h-4" /> <span className="hidden sm:inline">Print</span>
           </button>
         </>
       }
